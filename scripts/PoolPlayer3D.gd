@@ -37,6 +37,8 @@ var _strike_timer: float = 0.0
 var _celebrate_timer: float = 0.0
 var _swing_timer: float = 0.0
 var _stun_timer: float = 0.0
+var _vape_timer: float = 0.0
+var _vape_blend: float = 0.0
 var _knock_vel: Vector2 = Vector2.ZERO
 var _ko_blend: float = 0.0
 var brawl_armed: bool = false
@@ -63,6 +65,9 @@ var _shoulder_r: Node3D
 var _elbow_r: Node3D
 var _idle_cue: Node3D
 var _combat_cue: Node3D
+var _vape_mod: Node3D
+var _vape_led_mat: StandardMaterial3D
+var _vape_juice_mat: StandardMaterial3D
 var _dizzy_stars: Node3D
 
 # Appearance palette
@@ -378,6 +383,33 @@ func _build_character_mesh() -> void:
 	_add_cyl(_combat_cue, Vector3(0.0, 0.78, 0.0), 0.0065, 0.012, 0.68, mat_maple)
 	_add_cyl(_combat_cue, Vector3(0.0, 1.125, 0.0), 0.0063, 0.0065, 0.012, mat_tip)
 
+	# 3D Vape Mod held in right hand (visible to other players in LAN & Orbit 3D!)
+	_vape_mod = Node3D.new()
+	_vape_mod.position = Vector3(-0.015, -0.31, -0.025)
+	_vape_mod.rotation_degrees = Vector3(72.0, 0.0, 14.0)
+	_vape_mod.visible = false
+	_elbow_r.add_child(_vape_mod)
+
+	var mat_vbody := _make_mat(Color(0.08, 0.10, 0.14), 0.22, 0.85)
+	var mat_vtip := _make_mat(Color(0.04, 0.04, 0.06), 0.30, 0.10)
+	_vape_juice_mat = StandardMaterial3D.new()
+	_vape_juice_mat.albedo_color = Color(0.24, 0.92, 1.0, 0.80)
+	_vape_juice_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_vape_juice_mat.emission_enabled = true
+	_vape_juice_mat.emission = Color(0.24, 0.92, 1.0)
+	_vape_juice_mat.emission_energy_multiplier = 0.8
+
+	_vape_led_mat = StandardMaterial3D.new()
+	_vape_led_mat.albedo_color = Color(0.24, 0.92, 1.0)
+	_vape_led_mat.emission_enabled = true
+	_vape_led_mat.emission = Color(0.24, 0.92, 1.0)
+	_vape_led_mat.emission_energy_multiplier = 4.2
+
+	_add_box(_vape_mod, Vector3(0.0, 0.0, 0.0), Vector3(0.028, 0.098, 0.018), mat_vbody)
+	_add_box(_vape_mod, Vector3(0.0, 0.064, 0.0), Vector3(0.024, 0.028, 0.015), _vape_juice_mat)
+	_add_cyl(_vape_mod, Vector3(0.0, 0.088, 0.0), 0.006, 0.009, 0.024, mat_vtip)
+	_add_box(_vape_mod, Vector3(0.0, 0.014, -0.010), Vector3(0.010, 0.032, 0.004), _vape_led_mat)
+
 	# Orbiting golden comic dizzy stars above head when stunned/knocked down
 	_dizzy_stars = Node3D.new()
 	_dizzy_stars.position = Vector3(0.0, 0.36, 0.0)
@@ -620,6 +652,20 @@ func _process(delta: float) -> void:
 		if _strike_timer <= 0.0:
 			anim_state = AnimState.IDLE
 
+	if _vape_timer > 0.0:
+		_vape_timer = maxf(0.0, _vape_timer - delta)
+		var vp: float = 1.0 - (_vape_timer / 1.55)
+		if vp < 0.22:
+			_vape_blend = ease(vp / 0.22, -2.0)
+		elif vp < 0.58:
+			_vape_blend = 1.0
+		else:
+			_vape_blend = 1.0 - ease((vp - 0.58) / 0.42, 1.8)
+		if _vape_led_mat:
+			_vape_led_mat.emission_energy_multiplier = 5.5 if (vp >= 0.20 and vp <= 0.58) else 1.5
+	else:
+		_vape_blend = 0.0
+
 	position = Vector3(world_pos.x, FLOOR_Y + world_y_offset, world_pos.y)
 	rotation.y = facing_yaw
 	_body_root.rotation.x = _ko_blend * 1.48
@@ -634,10 +680,13 @@ func _process(delta: float) -> void:
 	var target_lean: float = 1.0 if (anim_state == AnimState.AIM or anim_state == AnimState.STRIKE) else 0.0
 	_lean_blend = lerpf(_lean_blend, target_lean, clampf(delta * 6.5, 0.0, 1.0))
 
-	# Cue stick visibility: combat cue when brawling, resting upright cue when watching calmly
-	var show_combat: bool = brawl_armed and _lean_blend < 0.25 and anim_state != AnimState.KO
+	# Cue stick & Vape visibility
+	var is_vaping_now: bool = _vape_timer > 0.0 and _lean_blend < 0.25 and anim_state != AnimState.KO and anim_state != AnimState.STUNNED and anim_state != AnimState.SWING
+	if _vape_mod:
+		_vape_mod.visible = is_vaping_now
+	var show_combat: bool = brawl_armed and not is_vaping_now and _lean_blend < 0.25 and anim_state != AnimState.KO
 	_combat_cue.visible = show_combat
-	_idle_cue.visible = (not show_combat) and (_lean_blend < 0.25) and (anim_state != AnimState.KO)
+	_idle_cue.visible = (not show_combat) and (not is_vaping_now) and (_lean_blend < 0.25) and (anim_state != AnimState.KO)
 
 	var breath: float = sin(_anim_time * 2.1) * 0.012
 	var walk_bob: float = absf(sin(_walk_cycle)) * 0.032 if anim_state == AnimState.WALK else 0.0
@@ -722,6 +771,33 @@ func _process(delta: float) -> void:
 		else:
 			_shoulder_r.rotation = _shoulder_r.rotation.lerp(Vector3(0.24, 0.0, -0.10), clampf(delta * 6.0, 0.0, 1.0))
 			_elbow_r.rotation = _elbow_r.rotation.lerp(Vector3(0.62, 0.0, 0.0), clampf(delta * 6.0, 0.0, 1.0))
+
+	# Overlay smooth right-arm-to-mouth vape pose when vaping!
+	if is_vaping_now and _vape_blend > 0.01:
+		var v_sh := Vector3(1.18, 0.36, -0.22)
+		var v_el := Vector3(1.68, 0.0, 0.25)
+		_shoulder_r.rotation = _shoulder_r.rotation.lerp(v_sh, _vape_blend)
+		_elbow_r.rotation = _elbow_r.rotation.lerp(v_el, _vape_blend)
+		# Slight upward chin tilt during exhale!
+		var exhale_tilt: float = 0.22 if (_vape_timer < 0.65) else -0.05
+		_head.rotation.x = lerpf(_head.rotation.x, exhale_tilt, _vape_blend * 0.75)
+
+func trigger_vape(led_color: Color) -> void:
+	_vape_timer = 1.55
+	if _vape_led_mat:
+		_vape_led_mat.albedo_color = led_color
+		_vape_led_mat.emission = led_color
+	if _vape_juice_mat:
+		_vape_juice_mat.albedo_color = Color(led_color.r, led_color.g, led_color.b, 0.80)
+		_vape_juice_mat.emission = led_color
+
+func get_mouth_world_pos() -> Vector3:
+	if _head != null:
+		return _head.to_global(Vector3(0.0, 0.11, -0.14))
+	return Vector3(world_pos.x, FLOOR_Y + world_y_offset + 1.54, world_pos.y)
+
+func get_look_forward_3d() -> Vector3:
+	return (-global_transform.basis.z).normalized()
 
 # --- TABLE-PERIMETER PATHFINDING ---
 

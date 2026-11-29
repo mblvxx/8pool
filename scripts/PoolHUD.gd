@@ -283,6 +283,7 @@ func _style_button(btn: Button, bg: Color = Color(0.08, 0.11, 0.15, 0.88), accen
 	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.99, 0.92))
 	btn.add_theme_color_override("font_disabled_color", Color(0.45, 0.50, 0.56))
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.focus_mode = Control.FOCUS_NONE
 
 func _style_line_edit(le: LineEdit) -> void:
 	var normal := _make_glass(Color(0.04, 0.06, 0.09, 0.94), Color(1.0, 1.0, 1.0, 0.18), 8, 1, 10, 6, 0)
@@ -1002,6 +1003,7 @@ func _refresh_menu_highlights() -> void:
 		btn.add_theme_stylebox_override("focus", sb_hov)
 		btn.add_theme_font_override("font", _font_semi if is_sel else _font_reg)
 		btn.add_theme_color_override("font_color", COL_TEXT_PRI if is_sel else Color(0.76, 0.82, 0.88))
+		btn.focus_mode = Control.FOCUS_NONE
 
 	if _start_btn:
 		if _selected_mode == PoolConstants.GameMode.LAN:

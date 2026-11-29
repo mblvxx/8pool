@@ -411,6 +411,7 @@ func _style_btn(btn: Button, bg: Color, accent: Color, radius: int = 8, px: int 
 	btn.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
 	btn.add_theme_color_override("font_disabled_color", Color(0.45, 0.50, 0.56))
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.focus_mode = Control.FOCUS_NONE
 
 # ==============================================================================
 # BUILD SMARTPHONE HARDWARE & CS:GO CASES APP
@@ -424,6 +425,7 @@ func _build_phone() -> void:
 	_phone_frame.offset_bottom = PHONE_H + 30
 	_phone_frame.offset_top = 30
 	_phone_frame.custom_minimum_size = Vector2(PHONE_W, PHONE_H)
+	_phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 
 	# Titanium smartphone outer chassis
 	var chassis := _make_box(Color(0.05, 0.06, 0.08, 0.98), Color(0.48, 0.54, 0.62, 0.65), 34, 3, 10, 10)
@@ -703,7 +705,7 @@ func _process(delta: float) -> void:
 		var bot_y: float = lerpf(PHONE_H + 36.0, -16.0, eased)
 		_phone_frame.offset_bottom = bot_y
 		_phone_frame.offset_top = bot_y - PHONE_H
-		visible = _slide_t > 0.01
+		visible = _is_open or _slide_t > 0.01
 	elif not _is_open:
 		visible = false
 

@@ -54,6 +54,10 @@ var _vape_puffs: Array[Dictionary] = []
 var _vape_cloud_burst_left: int = 0
 var _vape_cloud_burst_timer: float = 0.0
 var _vape_orbit_exhale_timer: float = 0.0
+var _remote_vape_exhale_timer: float = 0.0
+var _remote_vape_burst_left: int = 0
+var _remote_vape_burst_timer: float = 0.0
+var _remote_vape_flavor_idx: int = 0
 var _vape_cd: float = 0.0
 var _vape_puff_count: int = 0
 var _vape_flavor_idx: int = 0
@@ -388,6 +392,7 @@ func _connect_network_signals() -> void:
 	_net.tiger_sync_received.connect(_on_net_tiger_sync)
 	_net.pet_tiger_requested.connect(_on_net_pet_tiger_requested)
 	_net.chalk_effect_received.connect(_on_net_chalk_effect)
+	_net.vape_effect_received.connect(_on_net_vape_effect)
 
 func _is_lan_host() -> bool:
 	return _lan_mode and _net.is_host
@@ -912,7 +917,19 @@ func _process(delta: float) -> void:
 		if _vape_cloud_burst_timer <= 0.0:
 			_vape_cloud_burst_timer = 0.036
 			_vape_cloud_burst_left -= 1
-			_spawn_vape_smoke_puff()
+			_spawn_vape_smoke_puff(false, _vape_flavor_idx)
+	if _remote_vape_exhale_timer > 0.0:
+		_remote_vape_exhale_timer -= delta
+		if _remote_vape_exhale_timer <= 0.0:
+			_sound.play_event("vape_exhale", 0.78)
+			_remote_vape_burst_left = 18
+			_remote_vape_burst_timer = 0.0
+	if _remote_vape_burst_left > 0:
+		_remote_vape_burst_timer -= delta
+		if _remote_vape_burst_timer <= 0.0:
+			_remote_vape_burst_timer = 0.038
+			_remote_vape_burst_left -= 1
+			_spawn_vape_smoke_puff(true, _remote_vape_flavor_idx)
 
 	if _phase == PoolConstants.GamePhase.MENU:
 		_hud.set_power_gauge_visible(false)
@@ -1115,14 +1132,15 @@ func _process_spin_keys(delta: float) -> void:
 	if _hud.is_any_modal_open():
 		return
 	var s_in := Vector2.ZERO
-	# Note: Arrow Up [↑] opens the CS:GO Smartphone! Use I/J/K/L or Shift+Arrows (or mouse SpinWidget) for spin.
-	if Input.is_key_pressed(KEY_I) or (Input.is_key_pressed(KEY_SHIFT) and Input.is_key_pressed(KEY_UP)):
+	# Arrow keys are completely decoupled from spin (Arrow Up [↑] is exclusively the CS:GO Smartphone!).
+	# Use I / J / K / L or drag the bottom-left SpinWidget to adjust spin!
+	if Input.is_key_pressed(KEY_I):
 		s_in.y += 1.0
-	if Input.is_key_pressed(KEY_K) or Input.is_key_pressed(KEY_DOWN):
+	if Input.is_key_pressed(KEY_K):
 		s_in.y -= 1.0
-	if Input.is_key_pressed(KEY_L) or Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(KEY_L):
 		s_in.x += 1.0
-	if Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(KEY_J):
 		s_in.x -= 1.0
 	if s_in.length_squared() > 0.0:
 		var nv := _english_xy + s_in.normalized() * delta * 1.15
@@ -1209,15 +1227,23 @@ func _step_ai(delta: float) -> void:
 			_p2_model.trigger_strike()
 			_execute_shot(_aim_dir, target_p, _english_xy)
 
+func _input(event: InputEvent) -> void:
+	# Intercept Arrow Up [↑] BEFORE Godot GUI focus navigation (ui_up) can eat it!
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo and ke.keycode == KEY_UP:
+			if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
+				if _charging_drag or _charging_space:
+					_cancel_charge()
+				_hud.toggle_phone()
+				_update_mouse_capture()
+				get_viewport().set_input_as_handled()
+				return
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
-			if ke.keycode == KEY_UP and not Input.is_key_pressed(KEY_SHIFT):
-				if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
-					_hud.toggle_phone()
-					_update_mouse_capture()
-					return
 			if ke.keycode == KEY_H and not _hud.is_lan_lobby_open():
 				_hud.toggle_rules()
 				_update_mouse_capture()
@@ -2932,6 +2958,17 @@ func _on_net_chalk_effect() -> void:
 	_sound.play_event("chalk", 0.65)
 	_spawn_chalk_puff(Vector3(opp_m.world_pos.x, 0.55, opp_m.world_pos.y))
 
+func _on_net_vape_effect(flavor_idx: int) -> void:
+	var idx: int = clampi(flavor_idx, 0, VAPE_FLAVORS.size() - 1)
+	var flv: Dictionary = VAPE_FLAVORS[idx]
+	var opp_m := _get_opponent_model()
+	opp_m.trigger_vape(flv["color"])
+	_sound.play_event("vape_inhale", 0.65)
+	_remote_vape_flavor_idx = idx
+	_remote_vape_exhale_timer = 0.72
+	var opp_name := _get_p2_name() if _get_local_player_idx() == 0 else _get_p1_name()
+	_hud.show_toast("%s ЗАТЯНУЛСЯ ВЕЙПОМ!" % opp_name, "Вкус: %s" % str(flv["name"]), false, 1.8)
+
 # ==============================================================================
 # CUE CHALKING ("НАТИРАНИЕ КИЯ МЕЛКОМ")
 # ==============================================================================
@@ -2973,10 +3010,14 @@ func _trigger_vape() -> void:
 	var flv: Dictionary = VAPE_FLAVORS[_vape_flavor_idx]
 	var led_col: Color = flv["color"]
 	_sound.play_event("vape_inhale", 0.90)
+	var me_m := _p1_model if _get_local_player_idx() == 0 else _p2_model
+	me_m.trigger_vape(led_col)
+	if _lan_mode and _net.is_in_match:
+		_net.send_vape_effect(_vape_flavor_idx)
 	if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
 		_fp_hands.trigger_vape_animation(led_col)
 	else:
-		_vape_orbit_exhale_timer = 0.52
+		_vape_orbit_exhale_timer = 0.65
 	_hud.show_toast("ЗАТЯЖКА ВЕЙПОМ #%d" % _vape_puff_count, "Вкус: %s  •  Нажми [↑], чтобы покрутить кейсы CS:GO!" % str(flv["name"]), false, 1.9)
 
 func _start_vape_exhale() -> void:
@@ -2984,7 +3025,7 @@ func _start_vape_exhale() -> void:
 	_vape_cloud_burst_left = 18
 	_vape_cloud_burst_timer = 0.0
 
-func _spawn_vape_smoke_puff() -> void:
+func _spawn_vape_smoke_puff(from_opponent: bool = false, flavor_idx: int = -1) -> void:
 	if _vape_puff_mesh == null:
 		_vape_puff_mesh = SphereMesh.new()
 		_vape_puff_mesh.radius = 0.055
@@ -2992,10 +3033,11 @@ func _spawn_vape_smoke_puff() -> void:
 		_vape_puff_mesh.radial_segments = 14
 		_vape_puff_mesh.rings = 10
 
-	var flv: Dictionary = VAPE_FLAVORS[_vape_flavor_idx]
+	var use_idx: int = _vape_flavor_idx if flavor_idx < 0 else clampi(flavor_idx, 0, VAPE_FLAVORS.size() - 1)
+	var flv: Dictionary = VAPE_FLAVORS[use_idx]
 	var ccol: Color = flv["cloud"]
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(ccol.r, ccol.g, ccol.b, randf_range(0.38, 0.56))
+	mat.albedo_color = Color(ccol.r, ccol.g, ccol.b, randf_range(0.42, 0.60))
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -3005,15 +3047,24 @@ func _spawn_vape_smoke_puff() -> void:
 	puff.material_override = mat
 	puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	var fwd := -_camera.global_transform.basis.z.normalized()
-	var right := _camera.global_transform.basis.x.normalized()
-	var up := _camera.global_transform.basis.y.normalized()
+	var fwd: Vector3
+	var right: Vector3
 	var start_pos: Vector3
-	if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+	if from_opponent:
+		var opp_m := _get_opponent_model()
+		fwd = opp_m.get_look_forward_3d()
+		right = opp_m.global_transform.basis.x.normalized()
+		start_pos = opp_m.get_mouth_world_pos() + right * randf_range(-0.03, 0.03)
+	elif _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		fwd = -_camera.global_transform.basis.z.normalized()
+		right = _camera.global_transform.basis.x.normalized()
+		var up := _camera.global_transform.basis.y.normalized()
 		start_pos = _camera.global_position + fwd * 0.24 - up * 0.07 + right * randf_range(-0.04, 0.04)
 	else:
 		var me_m := _p1_model if _get_local_player_idx() == 0 else _p2_model
-		start_pos = Vector3(me_m.world_pos.x, 0.78, me_m.world_pos.y) + fwd * 0.20
+		fwd = me_m.get_look_forward_3d()
+		right = me_m.global_transform.basis.x.normalized()
+		start_pos = me_m.get_mouth_world_pos() + right * randf_range(-0.03, 0.03)
 
 	puff.position = start_pos
 	var init_s: float = randf_range(0.75, 1.25)

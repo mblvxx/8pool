@@ -33,6 +33,7 @@ signal brawl_action_received(kind: String, origin: Vector3, dir: Vector3, extra_
 signal tiger_sync_received(tiger_state: Dictionary, orbs: Array, player_upgrades: Array, chaos_state: Dictionary)
 signal pet_tiger_requested()
 signal chalk_effect_received()
+signal vape_effect_received(flavor_idx: int)
 
 var is_active: bool = false
 var is_host: bool = false
@@ -432,6 +433,10 @@ func send_chalk_effect() -> void:
 	if is_active and is_in_match and remote_peer_id > 0:
 		_rpc_chalk_effect.rpc_id(remote_peer_id)
 
+func send_vape_effect(flavor_idx: int) -> void:
+	if is_active and is_in_match and remote_peer_id > 0:
+		_rpc_vape_effect.rpc_id(remote_peer_id, flavor_idx)
+
 # ==============================================================================
 # GAMEPLAY RPC RECEIVERS
 # ==============================================================================
@@ -531,3 +536,9 @@ func _rpc_chalk_effect() -> void:
 	if not is_active or not is_in_match:
 		return
 	chalk_effect_received.emit()
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_vape_effect(flavor_idx: int) -> void:
+	if not is_active or not is_in_match:
+		return
+	vape_effect_received.emit(flavor_idx)
