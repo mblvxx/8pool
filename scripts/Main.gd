@@ -10,8 +10,8 @@ const WALK_SPEED: float = 2.15          # m/s comfortable walking speed around t
 const SPRINT_MULT: float = 1.78         # Shift sprint speed multiplier (~3.83 m/s)
 const JUMP_VELOCITY: float = 4.95       # Vertical jump impulse (m/s)
 const JUMP_GRAVITY: float = 14.8        # Crisp gravity for jump feel
-const ROOM_BOUND_X: float = 3.55
-const ROOM_BOUND_Z: float = 2.75
+const ROOM_BOUND_X: float = 3.90   # Extended club: bar, pole, vape & pet shops along walls
+const ROOM_BOUND_Z: float = 3.05   # Jacuzzi strip at +Z, vape shop corner at -Z
 const TABLE_BLOCK_X: float = 1.72       # Outer rail 1.44m + player body clearance
 const TABLE_BLOCK_Z: float = 1.08       # Outer rail 0.80m + player body clearance
 
@@ -164,6 +164,31 @@ var _ai_timer: float = 0.0
 var _ai_pending_shot: Dictionary = {}
 var _ai_stage: int = 0
 
+# ==============================================================================
+# CLUB MODULES (bar / smoking / shops / pets / scenery / economy / bhop)
+# ==============================================================================
+var _economy: Economy
+var _alcohol: AlcoholSystem
+var _smoking: SmokingSystem
+var _bhop: BunnyHop
+var _mouse_yaw_delta: float = 0.0
+var _bar: BarZone3D
+var _bartender: Bartender3D
+var _pole_dancer: PoleDancer3D
+var _jacuzzi: JacuzziZone3D
+var _vape_shop: VapeShop3D
+var _shop_ui: ShopUI3D
+var _pet_shop: PetShop3D
+var _vomit_overlay: VomitOverlay
+var _pet: ShoulderPet3D
+var _vomit_decals: Array[MeshInstance3D] = []
+var _parrot_hint_timer: float = 0.0
+var _pet_opp_debuff_timer: float = 0.0
+var _club_menu: String = ""      # "" | "bar" | "pet"
+var _club_menu_idx: int = 0
+var _club_menu_items: Array[Dictionary] = []
+var _near_vape_shop: bool = false
+
 func _ready() -> void:
 	_physics = PoolPhysics.new()
 	_rules = PoolRules.new()
@@ -214,6 +239,7 @@ func _ready() -> void:
 	_build_placement_ring()
 	_build_cue_aura()
 	_init_brawl_materials()
+	_build_club_modules()
 
 	_hud = PoolHUD.new()
 	add_child(_hud)
@@ -227,6 +253,261 @@ func _ready() -> void:
 	_hud.update_chalk(_cue_chalk)
 	_update_character_visibility()
 	_update_mouse_capture()
+
+func _build_club_modules() -> void:
+	# --- Economy & gameplay systems ---
+	_economy = Economy.new()
+	add_child(_economy)
+	_alcohol = AlcoholSystem.new()
+	add_child(_alcohol)
+	_smoking = SmokingSystem.new()
+	add_child(_smoking)
+	_bhop = BunnyHop.new()
+
+	# --- Club scenery zones (positions per docs/CLUB_SCENERY_API.md) ---
+	_bar = BarZone3D.new()
+	add_child(_bar)
+	_bar.setup(Vector3(-3.42, PoolRoom3D.FLOOR_Y, 0.20), 90.0)  # counter along left wall
+
+	_bartender = Bartender3D.new()
+	_bartender.position = Vector3(-3.82, PoolRoom3D.FLOOR_Y, 0.20)
+	_bartender.rotation.y = PI * 0.5  # faces +X toward the counter
+	add_child(_bartender)
+
+	_pole_dancer = PoleDancer3D.new()
+	_pole_dancer.setup(Vector3(2.75, PoolRoom3D.FLOOR_Y, 0.15))
+	add_child(_pole_dancer)
+	_pole_dancer.set_dancing(true)
+
+	_jacuzzi = JacuzziZone3D.new()
+	_jacuzzi.setup(Vector3(0.0, PoolRoom3D.FLOOR_Y, 2.18))
+	add_child(_jacuzzi)
+
+	_vape_shop = VapeShop3D.new()
+	_vape_shop.shop_position = Vector3(3.32, PoolRoom3D.FLOOR_Y, -2.55)  # right-back corner
+	_vape_shop.economy = _economy
+	add_child(_vape_shop)
+
+	_shop_ui = ShopUI3D.new()
+	add_child(_shop_ui)
+	_shop_ui.setup(_vape_shop, _economy)
+
+	_pet_shop = PetShop3D.new()
+	_pet_shop.position = Vector3(-2.85, PoolRoom3D.FLOOR_Y, 2.62)  # left-front wall
+	add_child(_pet_shop)
+
+	_vomit_overlay = VomitOverlay.new()
+	add_child(_vomit_overlay)
+
+	# --- Signals ---
+	_alcohol.vomit_triggered.connect(_on_local_vomit)
+	_smoking.puff_taken.connect(_on_smoke_puff)
+	_vape_shop.shop_opened.connect(func(): _update_mouse_capture())
+	_vape_shop.shop_closed.connect(func(): _update_mouse_capture())
+	_shop_ui.shop_ui_closed.connect(func(): _vape_shop.close_shop())
+	if _net != null:
+		_net.vomit_effect_received.connect(_on_remote_vomit)
+		_net.smoke_effect_received.connect(_on_remote_smoke_puff)
+
+func _club_update(delta: float) -> void:
+	_alcohol.update(delta)
+	_smoking.update(delta)
+	_parrot_hint_timer = maxf(0.0, _parrot_hint_timer - delta)
+	_pet_opp_debuff_timer = maxf(0.0, _pet_opp_debuff_timer - delta)
+	# Pigeon: passive drunk reduction
+	if _pet != null:
+		var bon: Dictionary = _pet.get_effect_bonuses()
+		if bon.has("drunk_reduction") and _alcohol.drunk_level > 0.0:
+			_alcohol.set_drunk_level(_alcohol.drunk_level - float(bon["drunk_reduction"]) * delta)
+	# Proximity checks
+	var ws3 := Vector3(_walk_pos.x, 0.0, _walk_pos.y)
+	_near_vape_shop = ws3.distance_to(Vector3(_vape_shop.shop_position.x, 0.0, _vape_shop.shop_position.z)) < 1.9
+	# Close keyboard menus when walking away
+	if _club_menu != "":
+		var anchor := Vector2.ZERO
+		if _club_menu == "bar":
+			anchor = Vector2(-3.42, 0.20)
+		else:
+			anchor = Vector2(_pet_shop.position.x, _pet_shop.position.z)
+		if ws3.distance_to(Vector3(anchor.x, 0.0, anchor.y)) > 2.3:
+			_club_menu = ""
+	# IQOS / vape charging station: hold G near the vape shop
+	if _near_vape_shop and Input.is_key_pressed(KEY_G) and not _shop_ui.is_visible():
+		_smoking.charge_station(delta)
+	# Live HUD status
+	var fx: String = ""
+	for eff_id in _alcohol.get_active_effects().keys():
+		fx += String(eff_id) + " "
+	if _smoking.get_steadiness_buff() > 0.15:
+		fx += "steel-hand "
+	if _smoking.get_dizzy_shake() > 0.2:
+		fx += "nicotine-dizzy "
+	_hud.update_club_status(_alcohol.drunk_level / 100.0, _economy.get_money(), fx.strip_edges())
+
+func _get_pet_bonus(key: String) -> float:
+	if _pet == null:
+		return 0.0
+	var bon: Dictionary = _pet.get_effect_bonuses()
+	return float(bon.get(key, 0.0)) if bon.has(key) else 0.0
+
+func _get_pet_speed_mult() -> float:
+	if _pet != null:
+		var bon: Dictionary = _pet.get_effect_bonuses()
+		if bon.has("move_speed_mult"):
+			return float(bon["move_speed_mult"])
+	return 1.0
+
+# ---------------------------------------------------------------- interactions
+
+func _club_interact() -> bool:
+	if _camera_mode != PoolConstants.CameraMode.WALK_3D or _in_shot_stance:
+		return false
+	# Vape shop: open / close the shop UI
+	if _near_vape_shop:
+		if _shop_ui.is_visible():
+			_shop_ui.close()
+		else:
+			_shop_ui.open()
+			_vape_shop.open_shop()
+		_sound.play_event("ui_click", 0.5)
+		return true
+	# Bar: open the drinks & snacks menu
+	if _bar != null:
+		for ip in _bar.get_interact_points():
+			if Vector2(ip.x, ip.z).distance_to(_walk_pos) < 1.7:
+				_club_menu = "bar"
+				_club_menu_idx = 0
+				_club_menu_items = _build_bar_menu_items()
+				return true
+	# Pet shop: open pet menu
+	if Vector2(_pet_shop.position.x, _pet_shop.position.z).distance_to(_walk_pos) < 2.0:
+		_club_menu = "pet"
+		_club_menu_idx = 0
+		_club_menu_items = _pet_shop.get_catalog()
+		return true
+	return false
+
+func _build_bar_menu_items() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for id in _alcohol.get_menu().keys():
+		var d: Dictionary = _alcohol.get_menu()[id]
+		out.append({"kind": "drink", "id": id, "name": String(d["name"]), "price": int(d["price"]), "desc": String(d.get("desc", ""))})
+	for id in _alcohol.get_snack_menu().keys():
+		var s: Dictionary = _alcohol.get_snack_menu()[id]
+		out.append({"kind": "snack", "id": id, "name": String(s["name"]), "price": int(s["price"]), "desc": String(s.get("desc", ""))})
+	return out
+
+func _club_menu_confirm() -> void:
+	if _club_menu_items.is_empty() or _club_menu_idx >= _club_menu_items.size():
+		return
+	var it := _club_menu_items[_club_menu_idx]
+	if not _economy.spend_money(int(it["price"])):
+		_hud.show_toast("НЕ ХВАТАЕТ ДЕНЕГ", "$%d за «%s» — кошелёк пуст" % [int(it["price"]), String(it["name"])], true, 2.6)
+		return
+	if _club_menu == "bar":
+		if String(it["kind"]) == "drink":
+			_alcohol.order_drink(String(it["id"]))
+			_bartender.start_pour()
+			_hud.show_toast("ЗАКАЗ ПРИНЯТ", String(it["name"]) + " — «" + String(it["desc"]) + "»", false, 3.0)
+		else:
+			_alcohol.order_snack(String(it["id"]))
+			_hud.show_toast("ЗАКУСКА", String(it["name"]) + " — трезвеешь быстрее", false, 2.6)
+	else:
+		_buy_pet(int(it["id"]))
+	_club_menu = ""
+
+func _buy_pet(pet_id: int) -> void:
+	if _pet != null:
+		_pet.queue_free()
+		_pet = null
+	var pet := ShoulderPet3D.new()
+	pet.setup(pet_id)
+	add_child(pet)
+	var me_m: PoolPlayer3D = _p1_model if _get_local_player_idx() == 0 else _p2_model
+	pet.attach_to_player(me_m, 0)
+	pet.pet_effect_fired.connect(_on_pet_effect)
+	_pet = pet
+	var info := pet.get_catalog_info()
+	_hud.show_toast("НОВЫЙ ПИТОМЕЦ", String(info["name"]) + " сел на плечо! (E у прилавка — сменить, он же циклит слот)", false, 3.4)
+
+func _on_pet_effect(pet_id: int, effect_data: Dictionary) -> void:
+	match String(effect_data.get("type", "")):
+		"steal_coins":
+			_economy.add_money(int(effect_data.get("amount", 5)))
+			_hud.show_toast("ОБЕЗЬЯНА-ВОРОВКА", "+$%d укрались из чужих карманов!" % int(effect_data.get("amount", 5)), false, 2.6)
+		"trajectory_hint", "show_hint", "hint":
+			_parrot_hint_timer = 3.0
+		"opponent_debuff", "crow_debuff":
+			_pet_opp_debuff_timer = 10.0
+			if _lan_mode:
+				pass  # accuracy_debuff у соперника применяется в _execute_shot
+
+func _update_club_menu_prompt() -> void:
+	if _club_menu == "":
+		return
+	if _club_menu_idx >= _club_menu_items.size():
+		_club_menu_idx = 0
+	var it := _club_menu_items[_club_menu_idx]
+	var lines := ""
+	for i in range(_club_menu_items.size()):
+		var mi := _club_menu_items[i]
+		lines += ("▶ " if i == _club_menu_idx else "   ") + String(mi["name"]) + " — $" + str(int(mi["price"])) + "\n"
+	var title := "БАР — [E] след.  [Q] пред.  [T] купить" if _club_menu == "bar" else "ЗООМАГАЗИН — [E] след.  [Q] пред.  [T] купить питомца"
+	_hud.set_action_prompt(title + "\n" + lines + String(it.get("desc", "")))
+
+# ---------------------------------------------------------------- vomit & smoke
+
+func _on_local_vomit(world_pos: Vector3, net_payload: Dictionary) -> void:
+	_vomit_overlay.trigger(2.2)
+	_spawn_vomit_decal()
+	_cam_shake = maxf(_cam_shake, 0.5)
+	_sound.play_event("foul", 0.9)
+	if _net != null:
+		_net.send_vomit_effect(net_payload)
+
+func _on_remote_vomit(payload: Dictionary) -> void:
+	_alcohol.receive_remote_vomit(payload)
+
+func _spawn_vomit_decal() -> void:
+	var mi := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = randf_range(0.10, 0.16)
+	disc.bottom_radius = randf_range(0.13, 0.20)
+	disc.height = 0.008
+	disc.radial_segments = 10
+	mi.mesh = disc
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(randf_range(0.45, 0.62), randf_range(0.52, 0.66), randf_range(0.10, 0.18), 0.92)
+	mat.roughness = 0.35
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mi.material_override = mat
+	# Splatter lands on the table felt (procedural decal)
+	mi.position = Vector3(randf_range(-1.0, 1.0), PoolConstants.BALL_RADIUS * 2.0 + 0.004, randf_range(-0.55, 0.55))
+	mi.rotation.y = randf() * TAU
+	add_child(mi)
+	_vomit_decals.append(mi)
+	while _vomit_decals.size() > 12:
+		var old: MeshInstance3D = _vomit_decals.pop_front()
+		if old != null:
+			old.queue_free()
+
+func _on_smoke_puff(result: Dictionary) -> void:
+	if bool(result.get("single", false)):
+		return  # smolder handled below via burst sync
+	# Reuse the existing vape cloud burst renderer with the item's config
+	if int(result.get("type", 0)) == SmokingSystem.Item.VAPE:
+		_vape_flavor_idx = clampi(int(result.get("flavor_idx", 0)), 0, VAPE_FLAVORS.size() - 1)
+	else:
+		_vape_flavor_idx = 0
+	_vape_cloud_burst_left = maxi(6, int(result.get("count", 12)))
+	_vape_cloud_burst_timer = float(result.get("interval", 0.036))
+	if result.has("net") and not (result["net"] as Dictionary).is_empty():
+		_net.send_smoke_puff(int(result["type"]), int(result.get("flavor_idx", 0)))
+
+func _on_remote_smoke_puff(t: int, fl: int) -> void:
+	_remote_vape_flavor_idx = clampi(fl, 0, VAPE_FLAVORS.size() - 1)
+	_remote_vape_burst_left = 14
+	_remote_vape_burst_timer = 0.0
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -442,6 +723,7 @@ func _update_mouse_capture() -> void:
 		and not _hud.is_any_modal_open()
 		and _camera_mode == PoolConstants.CameraMode.WALK_3D
 		and not _cursor_unlocked_manually
+		and not (_shop_ui != null and _shop_ui.is_visible())
 	)
 	if should_capture:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
@@ -872,6 +1154,8 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_update_mouse_capture()
+	if _alcohol != null and _smoking != null:
+		_club_update(delta)
 	_is_walking_this_frame = false
 	_is_sprinting_this_frame = false
 
@@ -902,6 +1186,7 @@ func _process(delta: float) -> void:
 			_process_walk_movement(delta)
 		else:
 			_process_orbit_keys(delta)
+	_mouse_yaw_delta = 0.0
 
 	_update_camera(delta)
 
@@ -1037,6 +1322,12 @@ func _process(delta: float) -> void:
 			_hovered_pocket = _find_pocket_at_point(gaze_pt)
 			if _rules.is_player_on_eight(_physics, _rules.current_player):
 				_table.set_pocket_indicators(_rules.called_pocket, true, _hovered_pocket)
+			# Parrot trajectory hint: flash the aim guide for 3 s while walking
+			if _parrot_hint_timer > 0.0:
+				_aim_guide.visible = true
+				_update_aiming_visuals()
+			elif _aim_guide.visible:
+				_aim_guide.visible = false
 
 		if _in_shot_stance or _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
 			_update_aiming_visuals()
@@ -1071,6 +1362,7 @@ func _process_walk_movement(delta: float) -> void:
 
 	var fwd_in: float = 0.0
 	var side_in: float = 0.0
+	_bhop.set_jump_held(Input.is_key_pressed(KEY_SPACE) and _walk_y_offset <= 0.01)
 	if Input.is_key_pressed(KEY_W):
 		fwd_in += 1.0
 	if Input.is_key_pressed(KEY_S):
@@ -1087,8 +1379,18 @@ func _process_walk_movement(delta: float) -> void:
 		var fwd := Vector2(-sin(_walk_yaw), -cos(_walk_yaw))
 		var right := Vector2(cos(_walk_yaw), -sin(_walk_yaw))
 		var move_dir := (fwd * fwd_in + right * side_in).normalized()
-		var spd: float = WALK_SPEED * (SPRINT_MULT if _is_sprinting_this_frame else 1.0)
-		var desired := _walk_pos + move_dir * spd * delta
+		# BunnyHop (CS:GO air-strafe) + club modifiers (alcohol / pet penguin)
+		var spd_mult: float = _alcohol.move_speed_mult * _get_pet_speed_mult()
+		var base_walk: float = WALK_SPEED * spd_mult
+		var bhop_res := _bhop.process_movement(delta, Vector2(side_in, fwd_in), _mouse_yaw_delta, _walk_y_offset <= 0.01, base_walk, SPRINT_MULT)
+		if bhop_res["jumped"] and _walk_y_offset <= 0.01:
+			_walk_vel_y = JUMP_VELOCITY
+			_sound.play_event("jump", 0.78)
+		var bvel: Vector2 = bhop_res["velocity"]
+		var move_vel: Vector2 = move_dir * base_walk
+		if bvel.length() > 0.05:
+			move_vel = right * bvel.x + fwd * bvel.y  # wish-space (side, fwd) -> world XZ
+		var desired := _walk_pos + move_vel * delta
 		_walk_pos = _resolve_walk_collision(desired, _walk_pos)
 		if _walk_y_offset <= 0.01:
 			_walk_bob_t += delta * (13.5 if _is_sprinting_this_frame else 8.2)
@@ -1249,6 +1551,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
+			# Vape Shop UI captures keys while open (ESC / E closes it)
+			if _shop_ui != null and _shop_ui.is_visible():
+				if ke.keycode == KEY_ESCAPE or ke.keycode == KEY_E:
+					_shop_ui.close()
+					_vape_shop.close_shop()
+					_update_mouse_capture()
+				return
 			if ke.keycode == KEY_H and not _hud.is_lan_lobby_open():
 				_hud.toggle_rules()
 				_update_mouse_capture()
@@ -1272,6 +1581,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					elif _hud.is_pause_open():
 						_hud.show_pause(false)
 					_update_mouse_capture()
+				return
+			# --- Club keyboard menus (bar / pet shop): E next, Q prev, T buy ---
+			if _club_menu != "" and _camera_mode == PoolConstants.CameraMode.WALK_3D:
+				if ke.keycode == KEY_E:
+					_club_menu_idx = (_club_menu_idx + 1) % maxi(1, _club_menu_items.size())
+					_update_club_menu_prompt()
+				elif ke.keycode == KEY_Q:
+					_club_menu_idx = (_club_menu_idx - 1 + _club_menu_items.size()) % maxi(1, _club_menu_items.size())
+					_update_club_menu_prompt()
+				elif ke.keycode == KEY_T:
+					_club_menu_confirm()
+				elif ke.keycode == KEY_ESCAPE or ke.keycode == KEY_G:
+					_club_menu = ""
+					_hud.set_action_prompt("")
 				return
 			if ke.keycode == KEY_TAB or ke.keycode == KEY_ALT:
 				if _camera_mode == PoolConstants.CameraMode.WALK_3D:
@@ -1315,6 +1638,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					_exit_shot_stance()
 				_handle_player_ball_grab_or_throw()
 				return
+			# T (non-brawl): smoking puff through SmokingSystem
+			if ke.keycode == KEY_T and not _brawl_mode and _phase != PoolConstants.GamePhase.MENU and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+				var puff := _smoking.take_puff()
+				if not puff.is_empty():
+					if bool(puff.get("finished", false)):
+						_hud.show_toast(String(puff["item_name"]) + " ЗАКОНЧИЛСЯ", "Купи новый в VAPE SHOP [E]", false, 3.0)
+				else:
+					_hud.set_action_prompt("Затяжка на кулдауне...")
+				return
 			if ke.keycode == KEY_X and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if not _charging_drag and not _charging_space:
 					_trigger_chalk_cue()
@@ -1329,6 +1661,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if ke.keycode == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				_try_pet_tiger()
 				return
+			# E: club interaction (bar / vape shop / pet shop) takes priority over cue stance
+			if ke.keycode == KEY_E and _phase != PoolConstants.GamePhase.MENU and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+				if _club_interact():
+					_update_club_menu_prompt()
+					return
 			if ke.keycode == KEY_E and _phase == PoolConstants.GamePhase.AIMING and _camera_mode == PoolConstants.CameraMode.WALK_3D:
 				if _in_shot_stance:
 					_exit_shot_stance()
@@ -1407,6 +1744,7 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 	if not _in_shot_stance:
 		if event is InputEventMouseMotion:
 			var mm := event as InputEventMouseMotion
+			_mouse_yaw_delta = mm.relative.x * 0.002
 			_walk_yaw -= mm.relative.x * 0.0026
 			_walk_pitch = clampf(_walk_pitch - mm.relative.y * 0.0024, -1.22, 0.65)
 		elif event is InputEventMouseButton:
@@ -1645,6 +1983,19 @@ func _execute_shot(dir: Vector2, power_01: float, english: Vector2, net_chalk_01
 	# Apply permanent stackable Chinese Tiger upgrades for the shooter!
 	var power_mult: float = _get_player_power_mult(shooter)
 	var spin_mult: float = _get_player_spin_mult(shooter)
+	# --- Club modifiers: alcohol aim/power/control, smoking steadiness, pet crow debuff ---
+	if not _is_current_turn_ai():
+		var steadiness: float = clampf(_smoking.get_steadiness_buff() + _get_pet_bonus("steadiness_bonus"), 0.0, 1.0)
+		var acc: float = _alcohol.aim_accuracy_mult + steadiness * 0.18
+		var wobble: float = clampf(0.040 * (1.0 / acc - 1.0), -0.10, 0.10) * (0.4 + 0.6 * power_01)
+		dir = dir.rotated(randf_range(-wobble, wobble)).normalized()
+		power_01 = clampf(power_01 * _alcohol.shot_speed_mult, 0.02, 1.0)
+		english = english * clampf(_alcohol.control_mult, 0.25, 1.6)
+		if _alcohol.confidence_mult > 1.0:
+			wobble *= 1.0 / _alcohol.confidence_mult
+	elif shooter != _get_local_player_idx() and _pet_opp_debuff_timer > 0.0:
+		# Crow debuff: opponent's shots wobble
+		dir = dir.rotated(randf_range(-0.035, 0.035)).normalized()
 	_physics.pocket_magnet_scale = _get_player_magnet_scale(shooter)
 	_physics.explosive_level = _get_upgrade_level(shooter, PoolConstants.TigerBuff.EXPLOSIVE_IMPACT) if _tiger_mode else 0
 	var use_frost: bool = _tiger_mode and _frost_shield_charges[shooter] > 0
@@ -1716,6 +2067,8 @@ func _on_shot_settled() -> void:
 		_hud.add_phone_balance(earned)
 	if status == "win" and int(outcome["winner"]) == _get_local_player_idx():
 		_hud.add_phone_balance(150.0)
+		if _economy != null:
+			_economy.add_money(100)
 
 	if _is_lan_host():
 		_net.send_turn_outcome(
@@ -1969,8 +2322,11 @@ func _update_camera(delta: float) -> void:
 
 	var w: float = clampf(delta * smooth_speed, 0.0, 1.0)
 	_camera.position = _camera.position.lerp(target_pos, w)
-	if _cam_shake > 0.01:
-		var sh: float = _cam_shake * 0.055
+	var drunk_shake: float = 0.0
+	if _alcohol != null:
+		drunk_shake = _alcohol.camera_shake_amp + _smoking.get_dizzy_shake() * 0.035
+	if _cam_shake > 0.01 or drunk_shake > 0.001:
+		var sh: float = _cam_shake * 0.055 + drunk_shake
 		_camera.position += Vector3(randf_range(-sh, sh), randf_range(-sh, sh), randf_range(-sh, sh))
 	_camera.quaternion = _camera.quaternion.slerp(target_quat, w)
 	if _player_dizzy_timer > 0.01:
@@ -2804,6 +3160,8 @@ func _on_net_turn_outcome(snapshot: Dictionary, toast_title: String, toast_sub: 
 		_fp_hands.hide_all()
 		_hud.set_action_prompt("")
 		_sound.play_event("win" if winner == _net.local_player_idx else "foul", 1.0)
+		if _economy != null and winner == _net.local_player_idx:
+			_economy.add_money(100)
 		if winner == 0:
 			_p1_model.trigger_celebrate()
 		elif winner == 1:
@@ -3284,6 +3642,8 @@ func _handle_tiger_chaos_pockets() -> void:
 
 func _finish_rack_from_tiger_chaos(winner_idx: int, title: String, sub: String) -> void:
 	_rules.player_wins[winner_idx] += 1
+	if _economy != null and winner_idx == _get_local_player_idx():
+		_economy.add_money(100)
 	_reset_table_chaos_state()
 	_sync_ball_visuals()
 	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)

@@ -117,6 +117,8 @@ var _mute_btn: Button
 var _crosshair: CrosshairReticle
 var _action_prompt_panel: PanelContainer
 var _action_prompt_lbl: Label
+var _club_status_panel: PanelContainer
+var _club_status_lbl: Label
 
 # Modals
 var _menu_overlay: Control
@@ -2137,3 +2139,35 @@ func _on_mute_pressed() -> void:
 	_muted = not _muted
 	_mute_btn.text = "Без звука" if _muted else "Звук"
 	mute_toggled.emit(_muted)
+
+## Compact club telemetry: drunk meter, wallet balance and timed effects.
+## Kept separate from the pool scorebug so it remains readable while walking.
+func update_club_status(drunk_01: float, money: int, effects_text: String) -> void:
+	if _club_status_panel == null:
+		_club_status_panel = PanelContainer.new()
+		_club_status_panel.name = "ClubStatus"
+		_club_status_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		_club_status_panel.position = Vector2(-292.0, 88.0)
+		_club_status_panel.size = Vector2(276.0, 70.0)
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.025, 0.045, 0.07, 0.82)
+		style.border_color = Color(0.20, 0.72, 0.86, 0.48)
+		style.set_border_width_all(1)
+		style.corner_radius_top_left = 8
+		style.corner_radius_top_right = 8
+		style.corner_radius_bottom_left = 8
+		style.corner_radius_bottom_right = 8
+		_club_status_panel.add_theme_stylebox_override("panel", style)
+		_club_status_lbl = Label.new()
+		_club_status_lbl.add_theme_font_size_override("font_size", 13)
+		_club_status_lbl.add_theme_color_override("font_color", Color(0.88, 0.95, 0.98))
+		_club_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		_club_status_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_club_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_club_status_panel.add_child(_club_status_lbl)
+		add_child(_club_status_panel)
+	var pct: int = clampi(int(round(drunk_01 * 100.0)), 0, 100)
+	var bars: int = clampi(int(round(drunk_01 * 12.0)), 0, 12)
+	var meter := "█".repeat(bars) + "░".repeat(12 - bars)
+	var fx := effects_text if not effects_text.is_empty() else "нет"
+	_club_status_lbl.text = "🍸 ОПЬЯНЕНИЕ  %s %d%%\n💵 $%d   ✦ %s" % [meter, pct, money, fx]
