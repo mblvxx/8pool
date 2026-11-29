@@ -21,6 +21,13 @@ var _snd_whoosh: AudioStreamWAV
 var _snd_bonk: AudioStreamWAV
 var _snd_parry: AudioStreamWAV
 var _snd_ko: AudioStreamWAV
+var _snd_chalk: AudioStreamWAV
+var _snd_miscue: AudioStreamWAV
+var _snd_roar: AudioStreamWAV
+var _snd_purr: AudioStreamWAV
+var _snd_powerup: AudioStreamWAV
+var _snd_jump: AudioStreamWAV
+var _snd_land: AudioStreamWAV
 
 var _last_ball_sound_ms: int = 0
 var muted: bool = false
@@ -41,6 +48,13 @@ func _ready() -> void:
 	_snd_bonk = _gen_bonk()
 	_snd_parry = _gen_parry()
 	_snd_ko = _gen_ko()
+	_snd_chalk = _gen_chalk_rub()
+	_snd_miscue = _gen_miscue()
+	_snd_roar = _gen_tiger_roar()
+	_snd_purr = _gen_tiger_purr()
+	_snd_powerup = _gen_powerup_chime()
+	_snd_jump = _gen_jump()
+	_snd_land = _gen_land()
 
 func play_event(event_type: String, intensity: float = 0.8) -> void:
 	if muted:
@@ -72,6 +86,20 @@ func play_event(event_type: String, intensity: float = 0.8) -> void:
 			_play_stream(_snd_parry, -3.5, randf_range(0.95, 1.12))
 		"ko":
 			_play_stream(_snd_ko, -3.0, 1.0)
+		"chalk":
+			_play_stream(_snd_chalk, -6.5, randf_range(0.94, 1.06))
+		"miscue":
+			_play_stream(_snd_miscue, -3.5, randf_range(0.95, 1.08))
+		"roar":
+			_play_stream(_snd_roar, -3.0, randf_range(0.92, 1.05))
+		"purr":
+			_play_stream(_snd_purr, -6.0, randf_range(0.95, 1.05))
+		"powerup":
+			_play_stream(_snd_powerup, -5.0, randf_range(0.96, 1.04))
+		"jump":
+			_play_stream(_snd_jump, -10.0, randf_range(0.95, 1.08))
+		"land":
+			_play_stream(_snd_land, -10.5, randf_range(0.92, 1.08))
 
 func _play_stream(stream: AudioStreamWAV, vol_db: float, pitch: float) -> void:
 	var p := _players[_next_player]
@@ -268,4 +296,119 @@ func _gen_ko() -> AudioStreamWAV:
 			sin(TAU * 110.0 * t) * 0.30 * exp(-t * 5.0)
 		) * exp(-t * 2.8)
 		buf[i] = clampf(s * 0.9, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_chalk_rub() -> AudioStreamWAV:
+	# Authentic dry powdery scrape-scrape-scrape of blue chalk cube on leather cue tip
+	var dur: float = 0.72
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 811
+	var hp_prev: float = 0.0
+	var bp_state: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		# 4 brisk circular rubbing strokes
+		var stroke_env: float = pow(maxf(0.0, sin(t * PI * 4.0 / dur)), 0.65)
+		var white: float = rng.randf_range(-1.0, 1.0)
+		var hp: float = white - hp_prev * 0.62
+		hp_prev = white
+		bp_state = lerpf(bp_state, hp, 0.36)
+		var grit: float = (bp_state * 0.75 + sin(TAU * 1650.0 * t) * 0.08 * white) * stroke_env
+		buf[i] = clampf(grit * 0.68, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_miscue() -> AudioStreamWAV:
+	# Sharp metallic/woody cue-tip slip clack!
+	var dur: float = 0.14
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 909
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * lerpf(2800.0, 920.0, clampf(t * 14.0, 0.0, 1.0)) * t) * 0.55 * exp(-t * 48.0)
+		s += rng.randf_range(-1.0, 1.0) * 0.55 * exp(-t * 130.0)
+		buf[i] = clampf(s * 0.92, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_tiger_roar() -> AudioStreamWAV:
+	# Deep fierce modulated feline tiger roar!
+	var dur: float = 0.95
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 2026
+	var lp: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var frac: float = t / dur
+		var env: float = sin(PI * pow(frac, 0.55)) * exp(-frac * 1.1)
+		var pitch: float = lerpf(138.0, 68.0, frac) + sin(TAU * 28.0 * t) * 14.0
+		var growl: float = sin(TAU * pitch * t) * 0.45 + sin(TAU * pitch * 2.02 * t) * 0.28 + sin(TAU * pitch * 3.1 * t) * 0.16
+		var rasp: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, rasp, 0.16 + 0.22 * env)
+		var raw: float = tanh((growl + lp * 0.65) * 1.8) * env
+		buf[i] = clampf(raw * 0.88, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_tiger_purr() -> AudioStreamWAV:
+	# Warm happy rumbling tiger purr!
+	var dur: float = 0.65
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env: float = sin(PI * clampf(t / dur, 0.0, 1.0))
+		var pulse: float = 0.55 + 0.45 * sin(TAU * 24.0 * t)
+		var s: float = (sin(TAU * 62.0 * t) * 0.55 + sin(TAU * 124.0 * t) * 0.25) * pulse * env
+		buf[i] = clampf(s * 0.85, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_powerup_chime() -> AudioStreamWAV:
+	# Chinese pentatonic jade bell arpeggio (D5, E5, G5, A5, D6)
+	var dur: float = 0.62
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [587.33, 659.25, 783.99, 880.0, 1174.66]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		for k in range(notes.size()):
+			var st: float = float(k) * 0.065
+			if t >= st:
+				var dt: float = t - st
+				s += (sin(TAU * notes[k] * dt) * 0.24 + sin(TAU * notes[k] * 2.0 * dt) * 0.08) * exp(-dt * 6.5)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_jump() -> AudioStreamWAV:
+	var dur: float = 0.14
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var freq: float = lerpf(120.0, 260.0, t / dur)
+		buf[i] = clampf(sin(TAU * freq * t) * sin(PI * t / dur) * 0.45, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_land() -> AudioStreamWAV:
+	var dur: float = 0.12
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 404
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * lerpf(115.0, 58.0, t / dur) * t) * 0.55 * exp(-t * 32.0)
+		s += rng.randf_range(-0.25, 0.25) * exp(-t * 85.0)
+		buf[i] = clampf(s, -1.0, 1.0)
 	return _make_wav(buf)

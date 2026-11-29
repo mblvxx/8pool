@@ -44,6 +44,9 @@ var network_controlled: bool = false
 var _net_target_pos: Vector2 = Vector2(0.0, -1.65)
 var _net_target_yaw: float = 0.0
 var _net_walking: bool = false
+var _net_sprinting: bool = false
+var _net_jump_y: float = 0.0
+var world_y_offset: float = 0.0
 
 # Skeleton pivots
 var _body_root: Node3D
@@ -91,7 +94,7 @@ func configure_appearance(is_player_one: bool) -> void:
 
 func _ready() -> void:
 	_build_character_mesh()
-	position = Vector3(world_pos.x, FLOOR_Y, world_pos.y)
+	position = Vector3(world_pos.x, FLOOR_Y + world_y_offset, world_pos.y)
 	rotation.y = facing_yaw
 
 func _make_mat(col: Color, rough: float = 0.65, metal: float = 0.0, fabric: bool = false) -> StandardMaterial3D:
@@ -453,7 +456,7 @@ func teleport_to(pos: Vector2, look_at_pt: Vector2 = Vector2.ZERO) -> void:
 	var d := look_at_pt - world_pos
 	if d.length() > 0.05:
 		facing_yaw = atan2(-d.x, -d.y)
-	position = Vector3(world_pos.x, FLOOR_Y, world_pos.y)
+	position = Vector3(world_pos.x, FLOOR_Y + world_y_offset, world_pos.y)
 	rotation.y = facing_yaw
 
 func walk_to(target_pos: Vector2) -> void:
@@ -474,10 +477,12 @@ func set_idle_watching(target_3d: Vector3) -> void:
 	if anim_state != AnimState.WALK:
 		anim_state = AnimState.IDLE
 
-func apply_network_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, cue_pos: Vector2, aim_dir: Vector2, power_01: float) -> void:
+func apply_network_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, cue_pos: Vector2, aim_dir: Vector2, power_01: float, jump_y: float = 0.0, sprinting: bool = false) -> void:
 	network_controlled = true
 	_waypoints.clear()
-	if anim_state == AnimState.STRIKE:
+	_net_jump_y = maxf(0.0, jump_y)
+	_net_sprinting = sprinting
+	if anim_state == AnimState.STRIKE or anim_state == AnimState.SWING or anim_state == AnimState.STUNNED or anim_state == AnimState.KO:
 		return
 	if in_stance:
 		set_aiming_pose(cue_pos, aim_dir, power_01)
@@ -575,14 +580,15 @@ func _process(delta: float) -> void:
 		if _swing_timer <= 0.0:
 			anim_state = AnimState.IDLE
 	elif network_controlled and anim_state != AnimState.STRIKE:
-		var net_w: float = clampf(delta * 12.0, 0.0, 1.0)
+		var net_w: float = clampf(delta * 14.0, 0.0, 1.0)
+		world_y_offset = lerpf(world_y_offset, _net_jump_y, net_w)
 		if anim_state != AnimState.AIM:
 			var dist_net: float = world_pos.distance_to(_net_target_pos)
 			world_pos = world_pos.lerp(_net_target_pos, net_w)
 			facing_yaw = lerp_angle(facing_yaw, _net_target_yaw, net_w)
 			if _net_walking or dist_net > 0.05:
 				anim_state = AnimState.WALK
-				_walk_cycle += delta * 6.8
+				_walk_cycle += delta * (11.5 if _net_sprinting else 6.8)
 			else:
 				anim_state = AnimState.IDLE
 	elif anim_state == AnimState.WALK:
@@ -614,7 +620,7 @@ func _process(delta: float) -> void:
 		if _strike_timer <= 0.0:
 			anim_state = AnimState.IDLE
 
-	position = Vector3(world_pos.x, FLOOR_Y, world_pos.y)
+	position = Vector3(world_pos.x, FLOOR_Y + world_y_offset, world_pos.y)
 	rotation.y = facing_yaw
 	_body_root.rotation.x = _ko_blend * 1.48
 	_body_root.position.y = _ko_blend * 0.12

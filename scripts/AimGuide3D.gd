@@ -63,7 +63,7 @@ func _create_beam(mat: StandardMaterial3D, width: float) -> MeshInstance3D:
 	add_child(mi)
 	return mi
 
-func update_guide(cue_pos: Vector2, aim_dir: Vector2, preview: Dictionary, is_legal_target: bool, hit_ball_pos: Vector2) -> void:
+func update_guide(cue_pos: Vector2, _aim_dir: Vector2, preview: Dictionary, is_legal_target: bool, hit_ball_pos: Vector2, jade_sight: bool = false) -> void:
 	visible = true
 	var y: float = PoolConstants.BALL_RADIUS * 0.55
 	var ghost_pos: Vector2 = preview["ghost_pos"]
@@ -75,6 +75,11 @@ func update_guide(cue_pos: Vector2, aim_dir: Vector2, preview: Dictionary, is_le
 		_cue_mat.albedo_color = Color(1.0, 0.30, 0.26, 0.88)
 		_ghost_mat.albedo_color = Color(1.0, 0.30, 0.26, 0.85)
 		_target_mat.albedo_color = Color(1.0, 0.35, 0.30, 0.72)
+	elif jade_sight:
+		# Glowing Imperial Jade Sight!
+		_cue_mat.albedo_color = Color(0.32, 1.0, 0.72, 0.94)
+		_ghost_mat.albedo_color = Color(0.28, 1.0, 0.68, 0.95)
+		_target_mat.albedo_color = Color(1.0, 0.92, 0.28, 0.96) if preview["predicted_pocket"] != -1 else Color(0.25, 0.98, 0.68, 0.92)
 	elif hit_type == "ball" and preview["predicted_pocket"] != -1:
 		# Highlight crisp golden-green when target ball lines up with a pocket!
 		_cue_mat.albedo_color = Color(1.0, 0.96, 0.80, 0.86)
@@ -94,10 +99,10 @@ func update_guide(cue_pos: Vector2, aim_dir: Vector2, preview: Dictionary, is_le
 	_ghost_ring.position = Vector3(ghost_pos.x, 0.003, ghost_pos.y)
 	_ghost_dot.position = Vector3(ghost_pos.x, 0.003, ghost_pos.y)
 
-	# 3. Target ball trajectory line
+	# 3. Target ball trajectory line (2.2x longer with Jade Sight!)
 	if hit_type == "ball" and hit_ball_id != -1:
 		var t_dir: Vector2 = preview["target_dir"]
-		var t_len: float = 0.58 if preview["predicted_pocket"] != -1 else 0.34
+		var t_len: float = (1.35 if jade_sight else 0.58) if preview["predicted_pocket"] != -1 else (0.95 if jade_sight else 0.34)
 		_target_line.visible = true
 		_place_beam(_target_line, hit_ball_pos, hit_ball_pos + t_dir * t_len, y)
 	else:
@@ -107,12 +112,13 @@ func update_guide(cue_pos: Vector2, aim_dir: Vector2, preview: Dictionary, is_le
 	var spin_end: Vector2 = preview.get("cue_spin_curve_end", Vector2.ZERO)
 	if hit_type == "ball" and spin_end != Vector2.ZERO:
 		_deflect_line.visible = true
-		_place_beam(_deflect_line, ghost_pos, spin_end, y)
+		var s_end: Vector2 = ghost_pos + (spin_end - ghost_pos) * (1.8 if jade_sight else 1.0)
+		_place_beam(_deflect_line, ghost_pos, s_end, y)
 	else:
 		var d_dir: Vector2 = preview["cue_deflect_dir"]
 		if d_dir.length_squared() > 0.01:
 			_deflect_line.visible = true
-			var d_len: float = 0.24 if hit_type == "ball" else 0.34
+			var d_len: float = (0.58 if jade_sight else 0.24) if hit_type == "ball" else (0.88 if jade_sight else 0.34)
 			_place_beam(_deflect_line, ghost_pos, ghost_pos + d_dir * d_len, y)
 		else:
 			_deflect_line.visible = false

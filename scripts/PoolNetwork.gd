@@ -12,7 +12,7 @@ const CONNECT_TIMEOUT_SEC: float = 8.0
 
 signal lan_host_started(port: int, local_ips: Array[String])
 signal lan_servers_updated(servers: Array[Dictionary])
-signal lan_connected(is_host_flag: bool, host_name: String, client_name: String, felt_theme: int)
+signal lan_connected(is_host_flag: bool, host_name: String, client_name: String, felt_theme: int, lan_submode: int)
 signal lan_disconnected(reason: String)
 signal lan_error(message: String)
 
@@ -22,13 +22,17 @@ signal balls_snapshot_received(balls_data: Dictionary, audio_events: Array)
 signal cue_preview_received(pos: Vector2)
 signal place_cue_requested(pos: Vector2)
 signal pocket_called_received(pocket_idx: int, manual: bool)
-signal shot_requested(dir: Vector2, power_01: float, english: Vector2)
+signal shot_requested(dir: Vector2, power_01: float, english: Vector2, chalk_01: float)
 signal shot_started_received(shooter_idx: int, dir: Vector2, power_01: float, english: Vector2)
 signal turn_outcome_received(snapshot: Dictionary, toast_title: String, toast_sub: String, is_foul: bool, outcome_status: String, winner: int)
 signal decision_requested(choice: String)
 signal new_rack_requested_net()
 signal felt_theme_synced(felt_theme: int)
-signal remote_avatar_received(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2)
+signal remote_avatar_received(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2, jump_y: float, sprinting: bool, blocking: bool)
+signal brawl_action_received(kind: String, origin: Vector3, dir: Vector3, extra_id: int)
+signal tiger_sync_received(tiger_state: Dictionary, orbs: Array, player_buffs: Array)
+signal pet_tiger_requested()
+signal chalk_effect_received()
 
 var is_active: bool = false
 var is_host: bool = false
@@ -41,6 +45,7 @@ var host_name: String = "Хост"
 var client_name: String = "Гость"
 var hosted_port: int = PoolConstants.LAN_DEFAULT_PORT
 var hosted_felt_theme: int = PoolConstants.FeltTheme.CLASSIC_GREEN
+var hosted_lan_submode: int = PoolConstants.LanSubMode.CLASSIC
 
 var _peer: ENetMultiplayerPeer = null
 var _broadcaster: PacketPeerUDP = null
@@ -97,9 +102,10 @@ func _process(delta: float) -> void:
 						"port": srv_port,
 						"host_name": str(d.get("host", "Хост")),
 						"felt_theme": int(d.get("felt", 0)),
+						"lan_submode": int(d.get("mode", 0)),
 						"last_seen": now_sec,
 					}
-					if not _discovered_servers.has(srv_id) or _discovered_servers[srv_id]["host_name"] != entry["host_name"] or _discovered_servers[srv_id]["ip"] != entry["ip"]:
+					if not _discovered_servers.has(srv_id) or _discovered_servers[srv_id]["host_name"] != entry["host_name"] or _discovered_servers[srv_id]["ip"] != entry["ip"] or _discovered_servers[srv_id].get("lan_submode", 0) != entry["lan_submode"]:
 						changed = true
 					_discovered_servers[srv_id] = entry
 
@@ -166,7 +172,7 @@ func stop_discovery() -> void:
 		_listener = null
 	_discovered_servers.clear()
 
-func start_host(player_name: String, felt_theme: int, port: int = PoolConstants.LAN_DEFAULT_PORT) -> Error:
+func start_host(player_name: String, felt_theme: int, port: int = PoolConstants.LAN_DEFAULT_PORT, lan_submode: int = PoolConstants.LanSubMode.CLASSIC) -> Error:
 	disconnect_lan()
 	stop_discovery()
 
@@ -178,6 +184,7 @@ func start_host(player_name: String, felt_theme: int, port: int = PoolConstants.
 	client_name = "Игрок 2"
 	hosted_port = clampi(port, 1024, 65535)
 	hosted_felt_theme = felt_theme
+	hosted_lan_submode = lan_submode
 
 	_peer = ENetMultiplayerPeer.new()
 	var err: Error = _peer.create_server(hosted_port, 1)
@@ -262,6 +269,7 @@ func _send_discovery_beacon() -> void:
 		"host": host_name,
 		"port": hosted_port,
 		"felt": hosted_felt_theme,
+		"mode": hosted_lan_submode,
 	}).to_utf8_buffer()
 
 	var targets: Array[String] = ["255.255.255.255", "127.0.0.1"]
@@ -340,11 +348,11 @@ func _rpc_client_hello(guest_name: String) -> void:
 	client_name = clean_guest
 	is_in_match = true
 	_stop_broadcast()
-	_rpc_host_welcome.rpc_id(sender, host_name, client_name, hosted_felt_theme)
-	lan_connected.emit(true, host_name, client_name, hosted_felt_theme)
+	_rpc_host_welcome.rpc_id(sender, host_name, client_name, hosted_felt_theme, hosted_lan_submode)
+	lan_connected.emit(true, host_name, client_name, hosted_felt_theme, hosted_lan_submode)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_host_welcome(h_name: String, c_name: String, felt_theme: int) -> void:
+func _rpc_host_welcome(h_name: String, c_name: String, felt_theme: int, lan_submode: int) -> void:
 	if is_host or not is_active:
 		return
 	if multiplayer.get_remote_sender_id() != 1:
@@ -352,8 +360,9 @@ func _rpc_host_welcome(h_name: String, c_name: String, felt_theme: int) -> void:
 	host_name = h_name
 	client_name = c_name
 	hosted_felt_theme = felt_theme
+	hosted_lan_submode = lan_submode
 	is_in_match = true
-	lan_connected.emit(false, host_name, client_name, felt_theme)
+	lan_connected.emit(false, host_name, client_name, felt_theme, lan_submode)
 
 # ==============================================================================
 # PUBLIC SEND HELPERS (Called by Main.gd)
@@ -379,9 +388,9 @@ func send_call_pocket(pocket_idx: int, manual: bool) -> void:
 	if is_active and is_in_match and remote_peer_id > 0:
 		_rpc_call_pocket.rpc_id(remote_peer_id, pocket_idx, manual)
 
-func send_shot_request(dir: Vector2, power_01: float, english: Vector2) -> void:
+func send_shot_request(dir: Vector2, power_01: float, english: Vector2, chalk_01: float = 1.0) -> void:
 	if is_active and not is_host and is_in_match:
-		_rpc_request_shot.rpc_id(1, dir, power_01, english)
+		_rpc_request_shot.rpc_id(1, dir, power_01, english, chalk_01)
 
 func send_shot_started(shooter_idx: int, dir: Vector2, power_01: float, english: Vector2) -> void:
 	if is_active and is_host and remote_peer_id > 0:
@@ -403,9 +412,25 @@ func send_felt_theme(felt_theme: int) -> void:
 	if is_active and is_in_match and remote_peer_id > 0:
 		_rpc_felt_theme.rpc_id(remote_peer_id, felt_theme)
 
-func send_avatar_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2) -> void:
+func send_avatar_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2, jump_y: float = 0.0, sprinting: bool = false, blocking: bool = false) -> void:
 	if is_active and is_in_match and remote_peer_id > 0:
-		_rpc_avatar_pose.rpc_id(remote_peer_id, pos, yaw, walking, in_stance, aim_dir, power, english)
+		_rpc_avatar_pose.rpc_id(remote_peer_id, pos, yaw, walking, in_stance, aim_dir, power, english, jump_y, sprinting, blocking)
+
+func send_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id: int = -1) -> void:
+	if is_active and is_in_match and remote_peer_id > 0:
+		_rpc_brawl_action.rpc_id(remote_peer_id, kind, origin, dir, extra_id)
+
+func send_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+	if is_active and is_host and is_in_match and remote_peer_id > 0:
+		_rpc_tiger_sync.rpc_id(remote_peer_id, tiger_state, orbs, player_buffs)
+
+func send_pet_tiger_request() -> void:
+	if is_active and not is_host and is_in_match:
+		_rpc_pet_tiger.rpc_id(1)
+
+func send_chalk_effect() -> void:
+	if is_active and is_in_match and remote_peer_id > 0:
+		_rpc_chalk_effect.rpc_id(remote_peer_id)
 
 # ==============================================================================
 # GAMEPLAY RPC RECEIVERS
@@ -442,10 +467,10 @@ func _rpc_call_pocket(pocket_idx: int, manual: bool) -> void:
 	pocket_called_received.emit(pocket_idx, manual)
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rpc_request_shot(dir: Vector2, power_01: float, english: Vector2) -> void:
+func _rpc_request_shot(dir: Vector2, power_01: float, english: Vector2, chalk_01: float) -> void:
 	if not is_active or not is_host:
 		return
-	shot_requested.emit(dir, power_01, english)
+	shot_requested.emit(dir, power_01, english, chalk_01)
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_shot_started(shooter_idx: int, dir: Vector2, power_01: float, english: Vector2) -> void:
@@ -478,7 +503,31 @@ func _rpc_felt_theme(felt_theme: int) -> void:
 	felt_theme_synced.emit(felt_theme)
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _rpc_avatar_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2) -> void:
+func _rpc_avatar_pose(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2, jump_y: float, sprinting: bool, blocking: bool) -> void:
 	if not is_active or not is_in_match:
 		return
-	remote_avatar_received.emit(pos, yaw, walking, in_stance, aim_dir, power, english)
+	remote_avatar_received.emit(pos, yaw, walking, in_stance, aim_dir, power, english, jump_y, sprinting, blocking)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id: int) -> void:
+	if not is_active or not is_in_match:
+		return
+	brawl_action_received.emit(kind, origin, dir, extra_id)
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+	if not is_active or is_host or multiplayer.get_remote_sender_id() != 1:
+		return
+	tiger_sync_received.emit(tiger_state, orbs, player_buffs)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_pet_tiger() -> void:
+	if not is_active or not is_host or not is_in_match:
+		return
+	pet_tiger_requested.emit()
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_chalk_effect() -> void:
+	if not is_active or not is_in_match:
+		return
+	chalk_effect_received.emit()

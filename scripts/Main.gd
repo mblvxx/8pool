@@ -7,6 +7,9 @@ extends Node3D
 
 const WALK_EYE_Y: float = 0.84          # ~1.62m above floor (floor is at y = -0.78)
 const WALK_SPEED: float = 2.15          # m/s comfortable walking speed around the table
+const SPRINT_MULT: float = 1.78         # Shift sprint speed multiplier (~3.83 m/s)
+const JUMP_VELOCITY: float = 4.95       # Vertical jump impulse (m/s)
+const JUMP_GRAVITY: float = 14.8        # Crisp gravity for jump feel
 const ROOM_BOUND_X: float = 3.55
 const ROOM_BOUND_Z: float = 2.75
 const TABLE_BLOCK_X: float = 1.72       # Outer rail 1.44m + player body clearance
@@ -21,6 +24,7 @@ var _aim_guide: AimGuide3D
 var _fp_hands: FirstPersonHands3D
 var _p1_model: PoolPlayer3D
 var _p2_model: PoolPlayer3D
+var _tiger: ChineseTiger3D
 var _sound: SoundGen
 var _hud: PoolHUD
 var _camera: Camera3D
@@ -35,10 +39,27 @@ var _placement_ring_mat: StandardMaterial3D
 var _phase: int = PoolConstants.GamePhase.MENU
 var _vs_ai: bool = true
 var _brawl_mode: bool = false
+var _tiger_mode: bool = false
 var _lan_mode: bool = false
 var _ai_difficulty: int = PoolConstants.AIDifficulty.MEDIUM
 var _felt_theme: int = PoolConstants.FeltTheme.CLASSIC_GREEN
 var _camera_mode: int = PoolConstants.CameraMode.WALK_3D
+
+# Cue Chalking state
+var _cue_chalk: float = 1.0
+var _chalk_dust_timer: float = 0.0
+
+# Chinese Tiger & Upgrades state
+var _player_buffs: Array[int] = [PoolConstants.TigerBuff.NONE, PoolConstants.TigerBuff.NONE]
+var _tiger_orbs: Array[Dictionary] = []
+var _next_orb_id: int = 1
+var _tiger_roar_timer: float = 14.0
+var _tiger_pet_cd: float = 0.0
+var _net_tiger_sync_accum: float = 0.0
+var _shot_had_chi_double: bool = false
+var _shot_shooter_idx: int = 0
+var _cue_aura_mesh: MeshInstance3D
+var _cue_aura_mat: StandardMaterial3D
 
 # LAN sync state
 var _net_sim_sync_accum: float = 0.0
@@ -49,6 +70,7 @@ var _remote_in_stance: bool = false
 var _remote_aim_dir: Vector2 = Vector2.RIGHT
 var _remote_shot_power: float = 0.0
 var _remote_english_xy: Vector2 = Vector2.ZERO
+var _remote_blocking: bool = false
 
 # Brawl mode ("Драка киями — без HP!") state
 var _player_swing_cd: float = 0.0
@@ -63,6 +85,7 @@ var _ai_chasing_player: bool = false
 var _ai_stagger_hits: int = 0
 var _ai_stagger_decay: float = 0.0
 var _is_walking_this_frame: bool = false
+var _is_sprinting_this_frame: bool = false
 var _held_ball_id: int = -1
 var _held_ball_from_table: bool = false
 var _chalk_projectiles: Array[Dictionary] = []
@@ -71,10 +94,13 @@ var _dust_puffs: Array[Dictionary] = []
 var _chalk_mat: StandardMaterial3D
 var _dust_mat: StandardMaterial3D
 
-# First-person walk state
+# First-person walk + jump state
 var _walk_pos: Vector2 = Vector2(-2.12, 0.0)
 var _walk_yaw: float = -PI * 0.5        # Facing +X toward the rack at start
 var _walk_pitch: float = -0.34          # Looking gently down at the table
+var _walk_y_offset: float = 0.0
+var _walk_vel_y: float = 0.0
+var _walk_bob_t: float = 0.0
 var _in_shot_stance: bool = false
 var _stance_height: float = 0.28        # Eye height above felt in cue stance
 var _stance_dist: float = 0.86          # Distance behind cue ball in cue stance
@@ -139,6 +165,9 @@ func _ready() -> void:
 	_p2_model.facing_yaw = PI
 	add_child(_p2_model)
 
+	_tiger = ChineseTiger3D.new()
+	add_child(_tiger)
+
 	_sound = SoundGen.new()
 	add_child(_sound)
 
@@ -148,6 +177,7 @@ func _ready() -> void:
 
 	_build_ball_nodes()
 	_build_placement_ring()
+	_build_cue_aura()
 	_init_brawl_materials()
 
 	_hud = PoolHUD.new()
@@ -159,6 +189,7 @@ func _ready() -> void:
 	_sync_ball_visuals()
 	_hud.update_camera_label(_camera_mode)
 	_hud.update_felt_label(_felt_theme)
+	_hud.update_chalk(_cue_chalk)
 	_update_character_visibility()
 	_update_mouse_capture()
 
@@ -266,6 +297,23 @@ func _build_placement_ring() -> void:
 	_placement_ring.visible = false
 	add_child(_placement_ring)
 
+func _build_cue_aura() -> void:
+	_cue_aura_mesh = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = PoolConstants.BALL_RADIUS * 1.05
+	torus.outer_radius = PoolConstants.BALL_RADIUS * 1.48
+	torus.rings = 28
+	torus.ring_segments = 8
+	_cue_aura_mesh.mesh = torus
+	_cue_aura_mesh.scale = Vector3(1.0, 0.25, 1.0)
+	_cue_aura_mat = StandardMaterial3D.new()
+	_cue_aura_mat.albedo_color = Color(1.0, 0.45, 0.12, 0.85)
+	_cue_aura_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_cue_aura_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_cue_aura_mesh.material_override = _cue_aura_mat
+	_cue_aura_mesh.visible = false
+	add_child(_cue_aura_mesh)
+
 func _connect_hud_signals() -> void:
 	_hud.start_game_requested.connect(_on_start_game)
 	_hud.new_rack_requested.connect(_on_new_rack)
@@ -275,6 +323,7 @@ func _connect_hud_signals() -> void:
 	_hud.felt_cycle_requested.connect(_cycle_felt)
 	_hud.mute_toggled.connect(func(m: bool): _sound.muted = m)
 	_hud.spin_changed.connect(func(v: Vector2): _english_xy = v)
+	_hud.chalk_requested.connect(_trigger_chalk_cue)
 	_hud.decision_chosen.connect(_on_decision_chosen)
 	_hud.lan_lobby_opened.connect(_on_lan_lobby_opened)
 	_hud.lan_lobby_closed.connect(_on_lan_lobby_closed)
@@ -301,12 +350,23 @@ func _connect_network_signals() -> void:
 	_net.new_rack_requested_net.connect(_on_net_new_rack_requested)
 	_net.felt_theme_synced.connect(_on_net_felt_theme_synced)
 	_net.remote_avatar_received.connect(_on_net_remote_avatar)
+	_net.brawl_action_received.connect(_on_net_brawl_action)
+	_net.tiger_sync_received.connect(_on_net_tiger_sync)
+	_net.pet_tiger_requested.connect(_on_net_pet_tiger_requested)
+	_net.chalk_effect_received.connect(_on_net_chalk_effect)
 
 func _is_lan_host() -> bool:
 	return _lan_mode and _net.is_host
 
 func _is_lan_client() -> bool:
 	return _lan_mode and not _net.is_host
+
+func _get_local_player_idx() -> int:
+	if _lan_mode:
+		return _net.local_player_idx
+	if not _vs_ai:
+		return _rules.current_player
+	return 0
 
 func _is_local_turn() -> bool:
 	if _lan_mode:
@@ -325,6 +385,8 @@ func _get_p2_name() -> String:
 		return "ИГРОК 2"
 	if _brawl_mode:
 		return "БЕРСЕРК ИИ"
+	if _tiger_mode:
+		return "МАСТЕР ЦИ (ИИ)"
 	match _ai_difficulty:
 		PoolConstants.AIDifficulty.EASY: return "ИИ (НОВИЧОК)"
 		PoolConstants.AIDifficulty.MEDIUM: return "ИИ (ЛЮБИТЕЛЬ)"
@@ -361,6 +423,7 @@ func _on_start_game(game_mode: int, difficulty: int, felt_theme: int) -> void:
 	_p2_model.network_controlled = false
 	_vs_ai = (game_mode != PoolConstants.GameMode.CLASSIC_2P)
 	_brawl_mode = (game_mode == PoolConstants.GameMode.BRAWL_AI)
+	_tiger_mode = (game_mode == PoolConstants.GameMode.CHINESE_TIGER_AI)
 	_ai_difficulty = difficulty
 	_felt_theme = felt_theme
 	_table.set_felt_theme(_felt_theme)
@@ -388,10 +451,21 @@ func _on_return_to_menu() -> void:
 		_net.disconnect_lan()
 	_net.stop_discovery()
 	_lan_mode = false
+	_brawl_mode = false
+	_tiger_mode = false
 	_hud.set_lan_mode(false)
+	_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, false)
+	_tiger.visible = false
+	_clear_tiger_orbs()
+	_cue_aura_mesh.visible = false
 	_remote_in_stance = false
+	_remote_blocking = false
 	_p1_model.network_controlled = false
 	_p2_model.network_controlled = false
+	_p1_model.world_y_offset = 0.0
+	_p2_model.world_y_offset = 0.0
+	_walk_y_offset = 0.0
+	_walk_vel_y = 0.0
 	_phase = PoolConstants.GamePhase.MENU
 	_in_shot_stance = false
 	_charging_drag = false
@@ -421,17 +495,23 @@ func _start_rack(breaker: int) -> void:
 	_rules.rack_balls(_physics)
 	_english_xy = Vector2.ZERO
 	_hud.reset_spin_widget()
+	_cue_chalk = 1.0
+	_hud.update_chalk(_cue_chalk)
 	_shot_power = 0.0
 	_hud.update_power(0.0)
 	_aim_dir = Vector2.RIGHT
 	_in_shot_stance = false
 	_remote_in_stance = false
+	_walk_y_offset = 0.0
+	_walk_vel_y = 0.0
 	# Stand at the head of the table looking straight down the felt toward the triangle rack
 	_walk_pos = Vector2(-2.12, 0.0)
 	_walk_yaw = -PI * 0.5
 	_walk_pitch = -0.34
 	_p1_model.teleport_to(Vector2(-2.05, 0.0), Vector2.ZERO)
 	_p2_model.teleport_to(Vector2(0.0, -1.75), Vector2.ZERO)
+	_p1_model.world_y_offset = 0.0
+	_p2_model.world_y_offset = 0.0
 	_p1_model.reset_brawl_state()
 	_p2_model.reset_brawl_state()
 	_p1_model.brawl_armed = _brawl_mode
@@ -452,6 +532,7 @@ func _start_rack(breaker: int) -> void:
 	_fp_hands.set_held_brawl_ball(-1)
 	_clear_brawl_projectiles()
 	_fp_hands.hide_all()
+	_setup_tiger_mode_for_rack()
 	_sync_ball_visuals()
 	_enter_turn_phase()
 	var bname := _get_p1_name() if breaker == 0 else _get_p2_name()
@@ -460,6 +541,8 @@ func _start_rack(breaker: int) -> void:
 		_net.send_rack_sync(_build_full_snapshot("НОВАЯ ПАРТИЯ — РАЗБОЙ!", toast_sub))
 	if _brawl_mode:
 		_hud.show_toast("БАРНЫЙ ХАОС — БЕЗ HP!", "[F] удар кием • [T] схватить/кинуть шар! • [G] мелок • [ПКМ] блок/отражение!", false, 4.5)
+	elif _tiger_mode:
+		_hud.show_toast("КИТАЙСКИЙ БИЛЬЯРД С ТИГРОМ!", "Собирайте Сферы Ци на столе и гладьте Тигра [V] для улучшений!", false, 4.5)
 	else:
 		_hud.show_toast("НОВАЯ ПАРТИЯ — РАЗБОЙ!", "%s: ходите вокруг стола (WASD) и поставьте биток (ЛКМ)." % bname, false, 3.6)
 
@@ -579,6 +662,8 @@ func _enter_aiming_phase(start_in_stance: bool) -> void:
 func _enter_shot_stance() -> void:
 	_release_held_ball_back_to_table()
 	_in_shot_stance = true
+	_walk_y_offset = 0.0
+	_walk_vel_y = 0.0
 	_cue_stick.visible = true
 	_aim_guide.visible = true
 	_stance_height = 0.28
@@ -654,13 +739,15 @@ func _refresh_aim_status_and_pockets() -> void:
 			var rep_txt: String = " • [R] переставить биток" if _can_reposition_cue else ""
 			if _brawl_mode:
 				if _held_ball_id != -1:
-					_hud.set_action_prompt("В РУКЕ ШАР #%d! [T / ЛКМ] ШВЫРНУТЬ! • [F] удар кием • [ПКМ] блок" % _held_ball_id)
+					_hud.set_action_prompt("В РУКЕ ШАР #%d! [T / ЛКМ] ШВЫРНУТЬ! • [F] кий • [ПКМ] блок • [X] мел" % _held_ball_id)
 				else:
-					_hud.set_action_prompt("ХАОС: [F] кий • [T] взять/кинуть шар • [G] мелок • [ПКМ] блок • [E] к битку" + rep_txt)
+					_hud.set_action_prompt("ХАОС: [F] кий • [T] шар • [G] мелок • [ПКМ] блок • [X] мел • [E] к битку" + rep_txt)
+			elif _tiger_mode:
+				_hud.set_action_prompt("КИТАЙСКИЙ С ТИГРОМ: [V] погладить тигра • [X] мел • [Shift] спринт • [Пробел] прыжок • [E] к битку" + rep_txt)
 			elif on_eight and _rules.called_pocket == -1:
-				_hud.set_action_prompt("WASD: обойти стол • [1–6 / Q] заказать лузу для 8-ки • [E / ЛКМ] к удару")
+				_hud.set_action_prompt("WASD + Shift/Пробел • [1–6 / Q] луза для 8-ки • [X] мел • [E / ЛКМ] к удару")
 			else:
-				_hud.set_action_prompt("WASD: ходить вокруг стола • [E / ЛКМ] наклониться к битку" + rep_txt)
+				_hud.set_action_prompt("WASD + [Shift] спринт + [Пробел] прыжок • [X] натереть кий • [E / ЛКМ] к удару" + rep_txt)
 	else:
 		_hud.set_action_prompt("")
 
@@ -687,6 +774,11 @@ func _physics_process(delta: float) -> void:
 		if _is_lan_client():
 			return
 		_physics.step(delta)
+		if _tiger_mode:
+			_check_tiger_orb_pickups()
+			if _physics.frost_saved_cue:
+				_physics.frost_saved_cue = false
+				_hud.show_toast("ЛЕДЯНОЙ ЩИТ СПАС БИТОК!", "Биток отскочил от лузы без фола!", false, 2.5)
 		_drain_audio_events()
 		_sync_ball_visuals()
 		if _is_lan_host():
@@ -704,11 +796,14 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	_update_mouse_capture()
 	_is_walking_this_frame = false
+	_is_sprinting_this_frame = false
 
 	if _player_swing_cd > 0.0:
 		_player_swing_cd = maxf(0.0, _player_swing_cd - delta)
 	if _player_throw_cd > 0.0:
 		_player_throw_cd = maxf(0.0, _player_throw_cd - delta)
+	if _tiger_pet_cd > 0.0:
+		_tiger_pet_cd = maxf(0.0, _tiger_pet_cd - delta)
 	if _ai_attack_cd > 0.0:
 		_ai_attack_cd = maxf(0.0, _ai_attack_cd - delta)
 	if _ai_stagger_decay > 0.0:
@@ -720,7 +815,7 @@ func _process(delta: float) -> void:
 	if _cam_shake > 0.0:
 		_cam_shake = maxf(0.0, _cam_shake - delta * 2.8)
 
-	# Player knockback slide from AI cue whacks
+	# Player knockback slide from cue whacks
 	if _player_knock_vel.length_squared() > 0.001:
 		_walk_pos = _resolve_walk_collision(_walk_pos + _player_knock_vel * delta, _walk_pos)
 		_player_knock_vel = _player_knock_vel.lerp(Vector2.ZERO, clampf(delta * 8.0, 0.0, 1.0))
@@ -733,26 +828,41 @@ func _process(delta: float) -> void:
 
 	_update_camera(delta)
 
+	# Update dust puffs (used by both Brawl AND Cue Chalking / Tiger Orbs!)
+	_update_dust_puffs(delta)
+
 	if _phase == PoolConstants.GamePhase.MENU:
 		_p1_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
 		_p2_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
 		return
+
+	# First-person cue chalking view & blue powder puffs
+	if _fp_hands.is_chalking() and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+		_fp_hands.update_chalk_view(_camera.global_transform)
+		_chalk_dust_timer -= delta
+		if _chalk_dust_timer <= 0.0:
+			_chalk_dust_timer = 0.14
+			_spawn_chalk_puff(_fp_hands.get_chalk_tip_world_pos())
 
 	if _lan_mode and _net.is_in_match:
 		_net_avatar_sync_accum += delta
 		if _net_avatar_sync_accum >= 0.05:
 			_net_avatar_sync_accum = 0.0
 			var is_local_aiming: bool = (_phase == PoolConstants.GamePhase.AIMING) and (_in_shot_stance or _camera_mode == PoolConstants.CameraMode.ORBIT_3D)
-			_net.send_avatar_pose(_walk_pos, _walk_yaw, _is_walking_this_frame, is_local_aiming, _aim_dir, _shot_power, _english_xy)
+			_net.send_avatar_pose(_walk_pos, _walk_yaw, _is_walking_this_frame, is_local_aiming, _aim_dir, _shot_power, _english_xy, _walk_y_offset, _is_sprinting_this_frame, _player_blocking)
 
 	if _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 		_update_brawl_projectiles(delta)
-		_update_ai_brawl_harassment(delta)
-		# Show carried melee cue & hands whenever standing in WALK_3D (except during ball placement)
-		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL:
-			_fp_hands.update_brawl_view(_camera.global_transform, _is_walking_this_frame, _player_blocking)
+		if not _lan_mode:
+			_update_ai_brawl_harassment(delta)
+		# Show carried melee cue & hands whenever standing in WALK_3D (except during ball placement or chalking)
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL and not _fp_hands.is_chalking():
+			_fp_hands.update_brawl_view(_camera.global_transform, _is_walking_this_frame, _player_blocking, _is_sprinting_this_frame)
 		else:
 			_player_blocking = false
+
+	if _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+		_update_tiger_mode(delta)
 
 	# Keep watching characters looking at the cue ball / action on the table
 	var cue_3d := Vector3(_physics.balls[0].pos.x, PoolConstants.BALL_RADIUS, _physics.balls[0].pos.y)
@@ -830,6 +940,15 @@ func _process_walk_movement(delta: float) -> void:
 				_aim_dir = _aim_dir.rotated(rot_in * spd * delta).normalized()
 		return
 
+	# Vertical Jump physics (Spacebar!)
+	if _walk_y_offset > 0.0 or _walk_vel_y != 0.0:
+		_walk_vel_y -= JUMP_GRAVITY * delta
+		_walk_y_offset += _walk_vel_y * delta
+		if _walk_y_offset <= 0.0:
+			_walk_y_offset = 0.0
+			_walk_vel_y = 0.0
+			_sound.play_event("land", 0.72)
+
 	var fwd_in: float = 0.0
 	var side_in: float = 0.0
 	if Input.is_key_pressed(KEY_W):
@@ -843,13 +962,16 @@ func _process_walk_movement(delta: float) -> void:
 
 	if absf(fwd_in) > 0.0 or absf(side_in) > 0.0:
 		_is_walking_this_frame = true
+		_is_sprinting_this_frame = Input.is_key_pressed(KEY_SHIFT)
 		# Camera forward in XZ plane from _walk_yaw (yaw=0 looks along -Z)
 		var fwd := Vector2(-sin(_walk_yaw), -cos(_walk_yaw))
 		var right := Vector2(cos(_walk_yaw), -sin(_walk_yaw))
 		var move_dir := (fwd * fwd_in + right * side_in).normalized()
-		var spd: float = WALK_SPEED * (0.55 if Input.is_key_pressed(KEY_SHIFT) else 1.0)
+		var spd: float = WALK_SPEED * (SPRINT_MULT if _is_sprinting_this_frame else 1.0)
 		var desired := _walk_pos + move_dir * spd * delta
 		_walk_pos = _resolve_walk_collision(desired, _walk_pos)
+		if _walk_y_offset <= 0.01:
+			_walk_bob_t += delta * (13.5 if _is_sprinting_this_frame else 8.2)
 
 func _resolve_walk_collision(desired: Vector2, prev: Vector2) -> Vector2:
 	# 1. Clamp inside room walls (leaving room for corner furniture)
@@ -1049,6 +1171,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					_exit_shot_stance()
 				_handle_player_ball_grab_or_throw()
 				return
+			if ke.keycode == KEY_X and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+				if not _charging_drag and not _charging_space:
+					_trigger_chalk_cue()
+				return
+			if ke.keycode == KEY_V and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+				_try_pet_tiger()
+				return
 			if ke.keycode == KEY_E and _phase == PoolConstants.GamePhase.AIMING and _camera_mode == PoolConstants.CameraMode.WALK_3D:
 				if _in_shot_stance:
 					_exit_shot_stance()
@@ -1066,15 +1195,20 @@ func _unhandled_input(event: InputEvent) -> void:
 				if p_idx != -1:
 					_call_pocket(p_idx)
 				return
-			if ke.keycode == KEY_SPACE and _phase == PoolConstants.GamePhase.AIMING:
-				if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
-					_enter_shot_stance()
+			if ke.keycode == KEY_SPACE:
+				# Spacebar while standing/walking in 3D = JUMP!
+				if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+					if _walk_y_offset <= 0.01:
+						_walk_vel_y = JUMP_VELOCITY
+						_sound.play_event("jump", 0.78)
 					return
-				if _check_eight_ball_pocket_required():
-					return
-				_charging_space = true
-				_space_dir = 1.0
-				_shot_power = 0.05
+				# Spacebar while inside Shot Stance or Orbit 3D = charge shot!
+				if _phase == PoolConstants.GamePhase.AIMING:
+					if _check_eight_ball_pocket_required():
+						return
+					_charging_space = true
+					_space_dir = 1.0
+					_shot_power = 0.05
 				return
 		elif not ke.pressed:
 			if ke.keycode == KEY_SPACE and _charging_space and _phase == PoolConstants.GamePhase.AIMING:
@@ -1312,7 +1446,7 @@ func _cancel_charge() -> void:
 	_shot_power = 0.0
 	_hud.update_power(0.0)
 
-func _execute_shot(dir: Vector2, power_01: float, english: Vector2) -> void:
+func _execute_shot(dir: Vector2, power_01: float, english: Vector2, net_chalk_01: float = -1.0) -> void:
 	_phase = PoolConstants.GamePhase.SIMULATING
 	_can_reposition_cue = false
 	_charging_drag = false
@@ -1336,13 +1470,36 @@ func _execute_shot(dir: Vector2, power_01: float, english: Vector2) -> void:
 
 	# In LAN client mode, delegate authoritative physics execution to the Host!
 	if _is_lan_client():
+		var sent_chalk: float = _cue_chalk
+		_consume_local_chalk(english)
 		_cue_stick.trigger_strike_animation(power_01)
 		if _camera_mode == PoolConstants.CameraMode.WALK_3D:
 			_fp_hands.trigger_strike_animation(power_01)
 		else:
 			_p2_model.trigger_strike()
-		_net.send_shot_request(dir, power_01, english)
+		_net.send_shot_request(dir, power_01, english, sent_chalk)
 		return
+
+	var shooter: int = _rules.current_player
+	_shot_shooter_idx = shooter
+	var chalk_used: float = 1.0
+	if _is_current_turn_ai():
+		chalk_used = 1.0
+	elif net_chalk_01 >= 0.0:
+		chalk_used = net_chalk_01
+	else:
+		chalk_used = _cue_chalk
+		_consume_local_chalk(english)
+
+	# Apply active Chinese Tiger Buff for the shooter and consume it on strike!
+	var active_buff: int = _player_buffs[shooter] if _tiger_mode else PoolConstants.TigerBuff.NONE
+	var use_dragon_fire: bool = (active_buff == PoolConstants.TigerBuff.DRAGON_FIRE)
+	_physics.pocket_magnet_scale = 1.65 if (active_buff == PoolConstants.TigerBuff.POCKET_MAGNET) else 1.0
+	_physics.frost_anti_scratch = (active_buff == PoolConstants.TigerBuff.FROST_STOP)
+	_shot_had_chi_double = (active_buff == PoolConstants.TigerBuff.CHI_DOUBLE)
+	if active_buff != PoolConstants.TigerBuff.NONE:
+		_player_buffs[shooter] = PoolConstants.TigerBuff.NONE
+		_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], _tiger_mode)
 
 	_rules.prepare_shot(_physics)
 	_cue_stick.trigger_strike_animation(power_01)
@@ -1356,7 +1513,13 @@ func _execute_shot(dir: Vector2, power_01: float, english: Vector2) -> void:
 			shooter_m.trigger_strike()
 	_net_sim_sync_accum = 0.0
 	_net_audio_batch.clear()
-	_physics.apply_cue_strike(dir, power_01, english)
+	var miscued: bool = _physics.apply_cue_strike(dir, power_01, english, chalk_used, use_dragon_fire)
+	if miscued:
+		_hud.show_toast("КИКС! НАКЛЕЙКА СОСКОЛЬЗНУЛА!", "Кий сухой — натрите его мелком клавишей [X]!", true, 2.8)
+	elif use_dragon_fire:
+		_cam_shake = 0.42
+		_sound.play_event("roar", 0.75)
+		_hud.show_toast("ОГОНЬ ДРАКОНА!", "Сокрушительный удар +35% к силе!", false, 2.2)
 	_drain_audio_events()
 	if _is_lan_host():
 		_net.send_shot_started(_rules.current_player, dir, power_01, english)
@@ -1367,9 +1530,23 @@ func _on_shot_settled() -> void:
 	_english_xy = Vector2.ZERO
 	_hud.reset_spin_widget()
 	_table.set_pocket_indicators(-1, false)
+	_physics.pocket_magnet_scale = 1.0
+	_physics.frost_anti_scratch = false
 
 	var outcome := _rules.evaluate_shot(_physics, _get_p1_name(), _get_p2_name())
+	if _tiger_mode and _shot_had_chi_double and outcome["status"] == "switch" and not outcome["foul"]:
+		_rules.current_player = _shot_shooter_idx
+		outcome["status"] = "continue"
+		outcome["message"] = "ДВОЙНОЙ ХОД ЦИ!"
+		outcome["sub_message"] = "Сила Ци сохранила ход после промаха!"
+	_shot_had_chi_double = false
+
+	if _tiger_mode and not _is_lan_client() and _tiger_orbs.size() < 2:
+		_spawn_tiger_orb()
+
 	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+	if _tiger_mode:
+		_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
 
 	var status: String = outcome["status"]
 	if _is_lan_host():
@@ -1460,7 +1637,8 @@ func _update_aiming_visuals() -> void:
 	if hit_id != -1:
 		is_legal = _rules.is_legal_first_target(_physics, _rules.current_player, hit_id)
 		hit_pos = _physics.balls[hit_id].pos
-	_aim_guide.update_guide(cue.pos, _aim_dir, preview, is_legal, hit_pos)
+	var has_jade_sight: bool = _tiger_mode and (_player_buffs[_rules.current_player] == PoolConstants.TigerBuff.JADE_SIGHT)
+	_aim_guide.update_guide(cue.pos, _aim_dir, preview, is_legal, hit_pos, has_jade_sight)
 
 func _update_character_visibility() -> void:
 	if _phase == PoolConstants.GamePhase.MENU or _phase == PoolConstants.GamePhase.GAME_OVER or _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
@@ -1598,13 +1776,16 @@ func _update_camera(delta: float) -> void:
 			target_fov = 48.0
 			smooth_speed = 11.0
 		else:
-			# Standing first-person walk around the table!
-			target_pos = Vector3(_walk_pos.x, WALK_EYE_Y, _walk_pos.y)
+			# Standing first-person walk / sprint / jump around the table!
+			var walk_bob_y: float = 0.0
+			if _is_walking_this_frame and _walk_y_offset <= 0.01:
+				walk_bob_y = sin(_walk_bob_t) * (0.032 if _is_sprinting_this_frame else 0.014)
+			target_pos = Vector3(_walk_pos.x, WALK_EYE_Y + _walk_y_offset + walk_bob_y, _walk_pos.y)
 			var basis_yaw := Basis(Vector3.UP, _walk_yaw)
 			var basis_pitch := Basis(Vector3.RIGHT, _walk_pitch)
 			target_quat = (basis_yaw * basis_pitch).get_rotation_quaternion()
-			target_fov = 60.0
-			smooth_speed = 16.0
+			target_fov = 65.5 if (_is_walking_this_frame and _is_sprinting_this_frame) else 60.0
+			smooth_speed = 18.0
 	else:
 		# Free 3D Orbit around the table (always angled 3D, never flat top-down!)
 		var horiz: float = _orbit_dist * cos(_orbit_pitch)
@@ -1679,8 +1860,14 @@ func _return_thrown_table_ball(ball_id: int, landing_xz: Vector2, try_landing: b
 		b.pos = _physics.find_respot_position(ball_id)
 	_sync_ball_visuals()
 
+func _get_opponent_model() -> PoolPlayer3D:
+	if _lan_mode:
+		return _p2_model if _net.is_host else _p1_model
+	return _p2_model
+
 func _is_looking_at_ai(max_dist: float) -> bool:
-	var to_ai: Vector2 = _p2_model.world_pos - _walk_pos
+	var opp := _get_opponent_model()
+	var to_ai: Vector2 = opp.world_pos - _walk_pos
 	var d: float = to_ai.length()
 	if d > max_dist or d < 0.01:
 		return false
@@ -1719,7 +1906,7 @@ func _handle_player_ball_grab_or_throw() -> void:
 				reach_d = d
 				best_id = b.id
 
-	if best_id != -1:
+	if best_id != -1 and not _lan_mode:
 		# Lift that REAL ball straight off the table into the player's left hand!
 		var b := _physics.balls[best_id]
 		b.pocketed = true
@@ -1730,7 +1917,7 @@ func _handle_player_ball_grab_or_throw() -> void:
 		_held_ball_from_table = true
 		_fp_hands.set_held_brawl_ball(best_id)
 		_sound.play_event("cue", 0.45)
-		_hud.show_toast("СХВАТИЛИ ШАР #%d СО СТОЛА!" % best_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть в ИИ!", false, 1.8)
+		_hud.show_toast("СХВАТИЛИ ШАР #%d СО СТОЛА!" % best_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть!", false, 1.8)
 	else:
 		# Grab a spare numbered pool ball from pocket so you can throw from anywhere in the room!
 		var spare_id: int = randi_range(1, 15)
@@ -1738,7 +1925,7 @@ func _handle_player_ball_grab_or_throw() -> void:
 		_held_ball_from_table = false
 		_fp_hands.set_held_brawl_ball(spare_id)
 		_sound.play_event("cue", 0.4)
-		_hud.show_toast("ВЗЯЛИ ЗАПАСНОЙ ШАР #%d!" % spare_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть!", false, 1.6)
+		_hud.show_toast("ВЗЯЛИ ШАР #%d В РУКУ!" % spare_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть в соперника!", false, 1.6)
 	_refresh_aim_status_and_pockets()
 
 func _throw_billiard_ball(from_player: bool) -> void:
@@ -1800,6 +1987,8 @@ func _throw_billiard_ball(from_player: bool) -> void:
 		"bounces": 0,
 		"hit_target": false,
 	})
+	if from_player and _lan_mode:
+		_net.send_brawl_action("ball_throw", start_pos, launch_vel, ball_id)
 
 func _trigger_player_brawl_swing() -> void:
 	if not _brawl_mode or _player_swing_cd > 0.0 or _phase == PoolConstants.GamePhase.GAME_OVER:
@@ -1816,14 +2005,26 @@ func _trigger_player_brawl_swing() -> void:
 	else:
 		fwd_2d = fwd_2d.normalized()
 
-	# 1. Check hit against AI human model (no HP: 1st hit stuns, 2nd quick hit knocks flat down!)
-	var to_ai: Vector2 = _p2_model.world_pos - _walk_pos
+	var opp_m := _get_opponent_model()
+	if _lan_mode:
+		_net.send_brawl_action("swing", Vector3(_walk_pos.x, 0.5, _walk_pos.y), Vector3(fwd_2d.x, 0.0, fwd_2d.y), -1)
+
+	# 1. Check hit against opponent human model (AI or LAN PvP!)
+	var to_ai: Vector2 = opp_m.world_pos - _walk_pos
 	var dist_ai: float = to_ai.length()
 	if dist_ai < 2.28 and (dist_ai < 0.45 or fwd_2d.dot(to_ai / dist_ai) > 0.35):
+		var kdir: Vector2 = to_ai.normalized() if dist_ai > 0.05 else fwd_2d
+		if _lan_mode:
+			_sound.play_event("bonk", 0.95)
+			_cam_shake = 0.45
+			_spawn_chalk_puff(Vector3(opp_m.world_pos.x, 0.58, opp_m.world_pos.y))
+			opp_m.apply_hit(kdir, 1.15)
+			_net.send_brawl_action("melee_hit", Vector3(opp_m.world_pos.x, 0.58, opp_m.world_pos.y), Vector3(kdir.x, 0.0, kdir.y), -1)
+			_hud.show_toast("ХРЯСЬ КИЕМ ПО СОПЕРНИКУ!", "Отличный удар в LAN-драке!", false, 1.8)
+			return
 		_sound.play_event("bonk", 1.0)
 		_cam_shake = 0.55
-		var kdir: Vector2 = to_ai.normalized() if dist_ai > 0.05 else fwd_2d
-		_spawn_chalk_puff(Vector3(_p2_model.world_pos.x, 0.58, _p2_model.world_pos.y))
+		_spawn_chalk_puff(Vector3(opp_m.world_pos.x, 0.58, opp_m.world_pos.y))
 		_ai_chasing_player = false
 		_ai_stagger_hits += 1
 		_ai_stagger_decay = 4.2
@@ -1831,11 +2032,11 @@ func _trigger_player_brawl_swing() -> void:
 		if _ai_stagger_hits >= 2:
 			_ai_stagger_hits = 0
 			_sound.play_event("ko", 0.85)
-			_p2_model.trigger_knockdown(kdir, 3.2)
+			opp_m.trigger_knockdown(kdir, 3.2)
 			_ai_harass_timer = 3.6
 			_hud.show_toast("НОКДАУН! СВАЛИЛИ БЕРСЕРКА С НОГ!", "У вас есть 3 секунды, чтобы спокойно ударить по шарам!", false, 2.5)
 		else:
-			_p2_model.apply_hit(kdir, 1.35)
+			opp_m.apply_hit(kdir, 1.35)
 			_ai_harass_timer = 1.8
 			if _phase == PoolConstants.GamePhase.AI_THINKING:
 				_hud.show_toast("БАМ! СБИЛИ ПРИЦЕЛ ИИ!", "Ещё один удар кием или шаром — и он на полу!", false, 2.0)
@@ -1849,7 +2050,9 @@ func _trigger_player_brawl_swing() -> void:
 			_ai_timer = 1.5
 		return
 
-	# 2. Check mischievous ball sweep on the pool table!
+	# 2. Check mischievous ball sweep on the pool table (offline only to keep LAN physics authoritative)
+	if _lan_mode:
+		return
 	var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
 	if gaze_pt.x < 900.0 and gaze_pt.distance_to(_walk_pos) < 1.95:
 		var swept_any: bool = false
@@ -1905,6 +2108,8 @@ func _throw_chalk_cube(from_player: bool) -> void:
 		"from_player": from_player,
 		"life": 2.4,
 	})
+	if from_player and _lan_mode:
+		_net.send_brawl_action("chalk_throw", start_pos, launch_vel, -1)
 
 func _spawn_chalk_puff(pos: Vector3) -> void:
 	for _i in range(4):
@@ -1938,11 +2143,12 @@ func _update_brawl_projectiles(delta: float) -> void:
 		var p3: Vector3 = node.position
 
 		if not remove_it and pr["from_player"]:
-			var ai_center := Vector3(_p2_model.world_pos.x, 0.45, _p2_model.world_pos.y)
+			var opp_m := _get_opponent_model()
+			var ai_center := Vector3(opp_m.world_pos.x, 0.45, opp_m.world_pos.y)
 			if Vector2(p3.x - ai_center.x, p3.z - ai_center.z).length() < 0.38 and p3.y > -0.65 and p3.y < 1.05:
 				_sound.play_event("bonk", 0.72)
 				_spawn_chalk_puff(p3)
-				_p2_model.apply_hit(Vector2(vel.x, vel.z), 1.25)
+				opp_m.apply_hit(Vector2(vel.x, vel.z), 1.25)
 				_ai_chasing_player = false
 				if _phase == PoolConstants.GamePhase.AI_THINKING:
 					_cue_stick.visible = false
@@ -1996,16 +2202,17 @@ func _update_brawl_projectiles(delta: float) -> void:
 		var p3: Vector3 = bnode.position
 		var remove_it: bool = float(tb["life"]) <= 0.0
 
-		# Hit AI -> HEAVY KNOCKDOWN ON THE FLOOR!
+		# Hit opponent (AI or LAN!) -> HEAVY KNOCKDOWN ON THE FLOOR!
 		if not remove_it and tb["from_player"] and not tb["hit_target"]:
-			var ai_center := Vector3(_p2_model.world_pos.x, 0.45, _p2_model.world_pos.y)
+			var opp_m := _get_opponent_model()
+			var ai_center := Vector3(opp_m.world_pos.x, 0.45, opp_m.world_pos.y)
 			if Vector2(p3.x - ai_center.x, p3.z - ai_center.z).length() < 0.42 and p3.y > -0.65 and p3.y < 1.08:
 				tb["hit_target"] = true
 				_sound.play_event("bonk", 1.0)
 				_sound.play_event("ko", 0.8)
 				_cam_shake = 0.70
 				_spawn_chalk_puff(p3)
-				_p2_model.trigger_knockdown(Vector2(vel.x, vel.z), 3.4)
+				opp_m.trigger_knockdown(Vector2(vel.x, vel.z), 3.4)
 				_ai_chasing_player = false
 				_ai_harass_timer = 3.8
 				if _phase == PoolConstants.GamePhase.AI_THINKING:
@@ -2013,26 +2220,29 @@ func _update_brawl_projectiles(delta: float) -> void:
 					_aim_guide.visible = false
 					_ai_stage = 1
 					_ai_timer = 3.4
-				_hud.show_toast("ПРЯМОЕ ПОПАДАНИЕ ШАРОМ #%d!" % int(tb["ball_id"]), "Берсерк сбит с ног на 3 секунды!", false, 2.4)
-				# Bounce ball realistically off AI
+				_hud.show_toast("ПРЯМОЕ ПОПАДАНИЕ ШАРОМ #%d!" % int(tb["ball_id"]), "Соперник сбит с ног!", false, 2.4)
+				# Bounce ball realistically off opponent
 				vel = Vector3(-vel.x * 0.35, absf(vel.y) * 0.4 + 1.2, -vel.z * 0.35)
 				tb["vel"] = vel
 				tb["life"] = minf(float(tb["life"]), 1.2)
 
-		# AI's thrown ball hitting Player -> BLOCK TO REFLECT IT BACK LIKE BASEBALL!
+		# Opponent's thrown ball hitting Player -> BLOCK TO REFLECT IT BACK LIKE BASEBALL!
 		elif not remove_it and not tb["from_player"] and not tb["hit_target"]:
 			if p3.distance_to(_camera.global_position) < 0.50:
 				if _player_blocking:
-					# EPIC CUE PARRY REFLECTION STRAIGHT BACK AT THE AI!
+					# EPIC CUE PARRY REFLECTION STRAIGHT BACK AT THE OPPONENT!
+					var opp_m := _get_opponent_model()
 					_sound.play_event("parry", 1.0)
 					_sound.play_event("ball", 0.95)
 					_cam_shake = 0.45
 					_fp_hands.trigger_brawl_swing()
 					tb["from_player"] = true
-					var to_ai3 := (Vector3(_p2_model.world_pos.x, 0.52, _p2_model.world_pos.y) - p3).normalized()
+					var to_ai3 := (Vector3(opp_m.world_pos.x, 0.52, opp_m.world_pos.y) - p3).normalized()
 					tb["vel"] = to_ai3 * 13.5 + Vector3(0.0, 1.4, 0.0)
 					tb["life"] = 2.4
-					_hud.show_toast("ОТБИЛИ ШАР КИЕМ ОБРАТНО В ИИ!", "Безумное парирование!", false, 2.0)
+					if _lan_mode:
+						_net.send_brawl_action("ball_throw", p3, tb["vel"], int(tb["ball_id"]))
+					_hud.show_toast("ОТБИЛИ ШАР КИЕМ ОБРАТНО!", "Безумное парирование!", false, 2.0)
 				else:
 					tb["hit_target"] = true
 					_jolt_player(Vector2(vel.x, vel.z), 1.15, 1.35, "АЙ! В ВАС ПРИЛЕТЕЛ ШАР #%d!" % int(tb["ball_id"]))
@@ -2040,8 +2250,8 @@ func _update_brawl_projectiles(delta: float) -> void:
 					tb["vel"] = vel
 					tb["life"] = minf(float(tb["life"]), 1.0)
 
-		# Smash into real balls on the pool table!
-		if not remove_it and absf(p3.y - PoolConstants.BALL_RADIUS) < 0.075:
+		# Smash into real balls on the pool table (offline only to preserve LAN authority)
+		if not _lan_mode and not remove_it and absf(p3.y - PoolConstants.BALL_RADIUS) < 0.075:
 			for b in _physics.balls:
 				if b.pocketed or b.dropping:
 					continue
@@ -2101,7 +2311,7 @@ func _update_brawl_projectiles(delta: float) -> void:
 			bnode.queue_free()
 			_thrown_balls.remove_at(i)
 
-	# --- 3. Blue Chalk Dust Puffs ---
+func _update_dust_puffs(delta: float) -> void:
 	for j in range(_dust_puffs.size() - 1, -1, -1):
 		var dp := _dust_puffs[j]
 		var pn: MeshInstance3D = dp["node"]
@@ -2228,11 +2438,11 @@ func _on_lan_lobby_closed() -> void:
 	_hud.set_lan_mode(false)
 	_update_mouse_capture()
 
-func _on_lan_host_requested(player_name: String, port: int, felt_theme: int) -> void:
+func _on_lan_host_requested(player_name: String, port: int, felt_theme: int, lan_submode: int) -> void:
 	_felt_theme = felt_theme
 	_table.set_felt_theme(_felt_theme)
 	_hud.update_felt_label(_felt_theme)
-	_net.start_host(player_name, felt_theme, port)
+	_net.start_host(player_name, felt_theme, port, lan_submode)
 
 func _on_lan_cancel_host_requested() -> void:
 	_net.disconnect_lan()
@@ -2256,10 +2466,11 @@ func _on_lan_error(message: String) -> void:
 	if _hud.is_lan_lobby_open():
 		_net.start_discovery()
 
-func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, felt_theme: int) -> void:
+func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, felt_theme: int, lan_submode: int) -> void:
 	_lan_mode = true
 	_vs_ai = false
-	_brawl_mode = false
+	_brawl_mode = (lan_submode == PoolConstants.LanSubMode.BRAWL)
+	_tiger_mode = (lan_submode == PoolConstants.LanSubMode.CHINESE_TIGER)
 	_felt_theme = felt_theme
 	_table.set_felt_theme(_felt_theme)
 	_hud.update_felt_label(_felt_theme)
@@ -2267,9 +2478,12 @@ func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, fel
 	_hud.hide_all_overlays_for_match()
 	_cursor_unlocked_manually = false
 	_remote_in_stance = false
+	_remote_blocking = false
+	_cue_chalk = 1.0
+	_hud.update_chalk(_cue_chalk)
 
-	_p1_model.brawl_armed = false
-	_p2_model.brawl_armed = false
+	_p1_model.brawl_armed = _brawl_mode
+	_p2_model.brawl_armed = _brawl_mode
 	_p1_model.reset_brawl_state()
 	_p2_model.reset_brawl_state()
 	_p1_model.network_controlled = not is_host_flag
@@ -2283,8 +2497,11 @@ func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, fel
 		_walk_pos = Vector2(0.0, -1.78)
 		_walk_yaw = PI
 		_walk_pitch = -0.34
+		_walk_y_offset = 0.0
+		_walk_vel_y = 0.0
 		_p1_model.teleport_to(Vector2(-2.05, 0.0), Vector2.ZERO)
 		_p2_model.teleport_to(Vector2(0.0, -1.78), Vector2.ZERO)
+		_setup_tiger_mode_for_rack()
 		_phase = PoolConstants.GamePhase.WAITING_OPPONENT
 		_hud.update_status("ПОДКЛЮЧЕНО К LAN", "Синхронизация стола с хостом...")
 		_update_character_visibility()
@@ -2368,7 +2585,7 @@ func _on_net_pocket_called(pocket_idx: int, manual: bool) -> void:
 	var opp_name := _get_p1_name() if _rules.current_player == 0 else _get_p2_name()
 	_hud.show_toast("%s ЗАКАЗАЛ ЛУЗУ #%d" % [opp_name, pocket_idx + 1], pnames[pocket_idx], false, 2.2)
 
-func _on_net_shot_requested(dir: Vector2, power_01: float, english: Vector2) -> void:
+func _on_net_shot_requested(dir: Vector2, power_01: float, english: Vector2, chalk_01: float) -> void:
 	if not _is_lan_host():
 		return
 	if _rules.current_player != 1 or _phase != PoolConstants.GamePhase.WAITING_OPPONENT:
@@ -2380,7 +2597,7 @@ func _on_net_shot_requested(dir: Vector2, power_01: float, english: Vector2) -> 
 		safe_eng = safe_eng.normalized() * SpinWidget.MAX_SPIN_R
 	_cue_stick.visible = true
 	_cue_stick.update_pose(_physics.balls[0].pos, safe_dir, safe_power, safe_eng)
-	_execute_shot(safe_dir, safe_power, safe_eng)
+	_execute_shot(safe_dir, safe_power, safe_eng, clampf(chalk_01, 0.0, 1.0))
 
 func _on_net_shot_started(shooter_idx: int, dir: Vector2, power_01: float, english: Vector2) -> void:
 	if not _is_lan_client():
@@ -2470,14 +2687,364 @@ func _on_net_felt_theme_synced(felt_theme: int) -> void:
 	_table.set_felt_theme(_felt_theme)
 	_hud.update_felt_label(_felt_theme)
 
-func _on_net_remote_avatar(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2) -> void:
+func _on_net_remote_avatar(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2, jump_y: float, sprinting: bool, blocking: bool) -> void:
 	if not _lan_mode or not _net.is_in_match:
 		return
 	var remote_model := _p2_model if _net.is_host else _p1_model
 	var show_stance: bool = in_stance and (_phase == PoolConstants.GamePhase.WAITING_OPPONENT)
 	_remote_in_stance = show_stance
+	_remote_blocking = blocking
 	if aim_dir.length_squared() > 0.0001:
 		_remote_aim_dir = aim_dir.normalized()
 	_remote_shot_power = clampf(power, 0.0, 1.0)
 	_remote_english_xy = english
-	remote_model.apply_network_pose(pos, yaw, walking, show_stance, _physics.balls[0].pos, _remote_aim_dir, _remote_shot_power)
+	remote_model.apply_network_pose(pos, yaw, walking, show_stance, _physics.balls[0].pos, _remote_aim_dir, _remote_shot_power, jump_y, sprinting)
+
+func _on_net_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id: int) -> void:
+	if not _lan_mode or not _brawl_mode or _phase == PoolConstants.GamePhase.GAME_OVER:
+		return
+	var opp_m := _get_opponent_model()
+	if kind == "swing":
+		opp_m.trigger_cue_swing(Vector2(origin.x + dir.x, origin.z + dir.z))
+		_sound.play_event("whoosh", 0.85)
+	elif kind == "melee_hit":
+		if _player_blocking and not _in_shot_stance:
+			_sound.play_event("parry", 1.0)
+			_cam_shake = 0.35
+			opp_m.apply_hit(opp_m.world_pos - _walk_pos, 1.65)
+			_net.send_brawl_action("parry_back", Vector3(_walk_pos.x, 0.5, _walk_pos.y), Vector3(opp_m.world_pos.x - _walk_pos.x, 0.0, opp_m.world_pos.y - _walk_pos.y), -1)
+			_hud.show_toast("ПАРИРОВАНИЕ КИЕМ!", "Вы отбили удар соперника!", false, 1.9)
+		else:
+			_jolt_player(Vector2(dir.x, dir.z), 0.90, 0.95, "БАМ! СОПЕРНИК ОГРЕЛ ВАС КИЕМ!")
+	elif kind == "parry_back":
+		_sound.play_event("parry", 1.0)
+		_jolt_player(Vector2(dir.x, dir.z), 0.55, 0.65, "ВАШ УДАР ПАРИРОВАН КИЕМ!")
+	elif kind == "chalk_throw":
+		opp_m.trigger_cue_swing(_walk_pos)
+		_sound.play_event("whoosh", 0.55)
+		var cube := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.032, 0.032, 0.032)
+		cube.mesh = bm
+		cube.material_override = _chalk_mat
+		cube.position = origin
+		add_child(cube)
+		_chalk_projectiles.append({"node": cube, "vel": dir, "from_player": false, "life": 2.4})
+	elif kind == "ball_throw":
+		opp_m.trigger_cue_swing(_walk_pos)
+		_sound.play_event("whoosh", 0.9)
+		var ball_id: int = clampi(extra_id, 1, 15)
+		var ball_node := MeshInstance3D.new()
+		var sph := SphereMesh.new()
+		sph.radius = PoolConstants.BALL_RADIUS * 1.12
+		sph.height = PoolConstants.BALL_DIAMETER * 1.12
+		sph.radial_segments = 24
+		sph.rings = 16
+		ball_node.mesh = sph
+		ball_node.material_override = BallTextureGen.get_ball_material(ball_id)
+		ball_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		ball_node.position = origin
+		add_child(ball_node)
+		_thrown_balls.append({
+			"node": ball_node,
+			"vel": dir,
+			"ball_id": ball_id,
+			"from_table": false,
+			"from_player": false,
+			"life": 3.2,
+			"bounces": 0,
+			"hit_target": false,
+		})
+
+func _on_net_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+	if not _is_lan_client() or not _tiger_mode:
+		return
+	_tiger.apply_network_state(tiger_state)
+	if player_buffs.size() >= 2:
+		var old_my: int = _player_buffs[1]
+		_player_buffs = [int(player_buffs[0]), int(player_buffs[1])]
+		if _player_buffs[1] != old_my and _player_buffs[1] != PoolConstants.TigerBuff.NONE:
+			var info := PoolConstants.get_tiger_buff_info(_player_buffs[1])
+			_sound.play_event("powerup", 0.88)
+			_hud.show_toast("УЛУЧШЕНИЕ: %s!" % str(info["name"]).to_upper(), str(info["desc"]), false, 2.8)
+		_hud.update_tiger_buff(_player_buffs[1], true)
+	_apply_network_tiger_orbs(orbs)
+
+func _on_net_pet_tiger_requested() -> void:
+	if not _is_lan_host() or not _tiger_mode:
+		return
+	_grant_tiger_pet_blessing(1)
+
+func _on_net_chalk_effect() -> void:
+	var opp_m := _get_opponent_model()
+	_sound.play_event("chalk", 0.65)
+	_spawn_chalk_puff(Vector3(opp_m.world_pos.x, 0.55, opp_m.world_pos.y))
+
+# ==============================================================================
+# CUE CHALKING ("НАТИРАНИЕ КИЯ МЕЛКОМ")
+# ==============================================================================
+
+func _trigger_chalk_cue() -> void:
+	if _fp_hands.is_chalking():
+		return
+	_cue_chalk = 1.0
+	_hud.update_chalk(_cue_chalk)
+	_sound.play_event("chalk", 0.92)
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+		_fp_hands.trigger_chalk_animation()
+		_chalk_dust_timer = 0.08
+	else:
+		var cue_p := _physics.balls[0].pos
+		_spawn_chalk_puff(Vector3(cue_p.x, PoolConstants.BALL_RADIUS + 0.06, cue_p.y))
+	if _lan_mode and _net.is_in_match:
+		_net.send_chalk_effect()
+	_hud.show_toast("КИЙ НАТЁРТ МЕЛКОМ!", "Сцепление 100% — максимальный винт без риска кикса!", false, 2.0)
+
+func _consume_local_chalk(english: Vector2) -> void:
+	var cost: float = 0.20 + english.length() * 0.24
+	_cue_chalk = maxf(0.0, _cue_chalk - cost)
+	_hud.update_chalk(_cue_chalk)
+	if _cue_chalk < 0.25:
+		_hud.show_toast("МЕЛ ПОЧТИ СТЁРСЯ!", "Нажмите [X], чтобы натереть кий мелком перед ударом с винтом.", true, 2.4)
+
+# ==============================================================================
+# CHINESE BILLIARDS WITH TIGER & UPGRADES ("КИТАЙСКИЙ БИЛЬЯРД С ТИГРОМ")
+# ==============================================================================
+
+func _setup_tiger_mode_for_rack() -> void:
+	_clear_tiger_orbs()
+	_player_buffs = [PoolConstants.TigerBuff.NONE, PoolConstants.TigerBuff.NONE]
+	_shot_had_chi_double = false
+	_physics.pocket_magnet_scale = 1.0
+	_physics.frost_anti_scratch = false
+	if not _tiger_mode:
+		_tiger.visible = false
+		_cue_aura_mesh.visible = false
+		_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, false)
+		return
+	_tiger.visible = true
+	_tiger.network_controlled = _is_lan_client()
+	_tiger.reset_to_start()
+	_tiger_roar_timer = 13.0
+	_tiger_pet_cd = 0.0
+	_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, true)
+	if not _is_lan_client():
+		_spawn_tiger_orb()
+		_spawn_tiger_orb()
+
+func _clear_tiger_orbs() -> void:
+	for orb in _tiger_orbs:
+		if is_instance_valid(orb["node"]):
+			(orb["node"] as Node).queue_free()
+	_tiger_orbs.clear()
+
+func _spawn_tiger_orb() -> void:
+	if not _tiger_mode or _tiger_orbs.size() >= 3:
+		return
+	var pos := Vector2.ZERO
+	var found: bool = false
+	for _attempt in range(28):
+		var cand := Vector2(
+			randf_range(-PoolConstants.HALF_L + 0.22, PoolConstants.HALF_L - 0.22),
+			randf_range(-PoolConstants.HALF_W + 0.16, PoolConstants.HALF_W - 0.16)
+		)
+		var ok: bool = true
+		for b in _physics.balls:
+			if not b.pocketed and b.pos.distance_to(cand) < 0.14:
+				ok = false
+				break
+		for o in _tiger_orbs:
+			if (o["pos"] as Vector2).distance_to(cand) < 0.35:
+				ok = false
+				break
+		if ok:
+			pos = cand
+			found = true
+			break
+	if not found:
+		pos = Vector2(randf_range(-0.4, 0.4), randf_range(-0.25, 0.25))
+	var buff: int = randi_range(1, 5)
+	var oid: int = _next_orb_id
+	_next_orb_id += 1
+	var node := _create_orb_visual(pos, buff)
+	_tiger_orbs.append({"id": oid, "pos": pos, "buff": buff, "node": node})
+
+func _create_orb_visual(pos: Vector2, buff: int) -> Node3D:
+	var info := PoolConstants.get_tiger_buff_info(buff)
+	var col: Color = info["color"]
+	var root_n := Node3D.new()
+	root_n.position = Vector3(pos.x, 0.065, pos.y)
+	add_child(root_n)
+
+	var core := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.026
+	sph.height = 0.052
+	core.mesh = sph
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 2.2
+	mat.roughness = 0.15
+	core.material_override = mat
+	root_n.add_child(core)
+
+	var ring := MeshInstance3D.new()
+	var tor := TorusMesh.new()
+	tor.inner_radius = 0.036
+	tor.outer_radius = 0.045
+	tor.rings = 24
+	tor.ring_segments = 8
+	ring.mesh = tor
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = Color(1.0, 0.90, 0.40, 0.85)
+	rmat.emission_enabled = true
+	rmat.emission = col
+	rmat.emission_energy_multiplier = 1.4
+	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring.material_override = rmat
+	ring.rotation_degrees = Vector3(32.0, 0.0, 0.0)
+	root_n.add_child(ring)
+
+	return root_n
+
+func _update_tiger_mode(delta: float) -> void:
+	var t_now: float = Time.get_ticks_msec() * 0.001
+	var cue_p := _physics.balls[0].pos
+	_tiger.set_look_target(Vector3(cue_p.x, PoolConstants.BALL_RADIUS, cue_p.y))
+
+	# Float and spin glowing Chi Orbs on the felt!
+	for i in range(_tiger_orbs.size()):
+		var orb := _tiger_orbs[i]
+		var n: Node3D = orb["node"]
+		if is_instance_valid(n):
+			var p: Vector2 = orb["pos"]
+			n.position = Vector3(p.x, 0.062 + sin(t_now * 3.4 + float(i) * 1.7) * 0.014, p.y)
+			n.rotation.y += delta * 2.4
+
+	# Glowing aura ring around cue ball whenever current player has a Tiger Buff!
+	var cur_buff: int = _player_buffs[_rules.current_player]
+	if cur_buff != PoolConstants.TigerBuff.NONE and not _physics.balls[0].pocketed:
+		var binfo := PoolConstants.get_tiger_buff_info(cur_buff)
+		var bcol: Color = binfo["color"]
+		_cue_aura_mat.albedo_color = Color(bcol.r, bcol.g, bcol.b, 0.65 + sin(t_now * 6.0) * 0.25)
+		_cue_aura_mesh.position = Vector3(cue_p.x, 0.005, cue_p.y)
+		_cue_aura_mesh.visible = true
+	else:
+		_cue_aura_mesh.visible = false
+
+	# Authoritative Tiger Roar & LAN Sync on Host / Offline
+	if not _is_lan_client():
+		_tiger_roar_timer -= delta
+		if _tiger_roar_timer <= 0.0:
+			_tiger_roar_timer = randf_range(15.0, 22.0)
+			_tiger.trigger_roar_swipe(Vector2.ZERO)
+			_sound.play_event("roar", 0.95)
+			_cam_shake = maxf(_cam_shake, 0.34)
+			if _tiger_orbs.size() < 2:
+				_spawn_tiger_orb()
+			if _phase == PoolConstants.GamePhase.SIMULATING:
+				# Chaotic Tiger paw vibration nudges moving balls near the tiger!
+				for b in _physics.balls:
+					if not b.pocketed and not b.dropping and b.pos.distance_to(_tiger.world_pos) < 2.2:
+						b.vel += (Vector2.ZERO - _tiger.world_pos).normalized() * 0.45
+				_hud.show_toast("РЫК ИМПЕРАТОРСКОГО ТИГРА!", "Тигр стукнул лапой по борту — шары дрогнули!", false, 2.6)
+			else:
+				_hud.show_toast("ИМПЕРАТОРСКИЙ ТИГР РЫЧИТ!", "На столе появилась Сфера Ци! Погладьте тигра [V]!", false, 2.6)
+			if _is_lan_host():
+				_net_audio_batch.append({"t": "roar", "i": 0.95})
+
+		if _is_lan_host():
+			_net_tiger_sync_accum += delta
+			if _net_tiger_sync_accum >= 0.10:
+				_net_tiger_sync_accum = 0.0
+				_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_buffs)
+
+func _check_tiger_orb_pickups() -> void:
+	for i in range(_tiger_orbs.size() - 1, -1, -1):
+		var orb := _tiger_orbs[i]
+		var opos: Vector2 = orb["pos"]
+		var hit_any: bool = false
+		for b in _physics.balls:
+			if b.pocketed or b.dropping:
+				continue
+			if b.vel.length_squared() > 0.01 and b.pos.distance_to(opos) < 0.072:
+				hit_any = true
+				break
+		if hit_any:
+			var buff: int = int(orb["buff"])
+			var shooter: int = _rules.current_player
+			_player_buffs[shooter] = buff
+			var info := PoolConstants.get_tiger_buff_info(buff)
+			_sound.play_event("powerup", 0.92)
+			if _is_lan_host():
+				_net_audio_batch.append({"t": "powerup", "i": 0.92})
+			_spawn_chalk_puff(Vector3(opos.x, 0.06, opos.y))
+			var sname := _get_p1_name() if shooter == 0 else _get_p2_name()
+			_hud.show_toast("СФЕРА ЦИ: %s (%s)!" % [str(info["name"]).to_upper(), sname], str(info["desc"]), false, 3.0)
+			_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
+			if is_instance_valid(orb["node"]):
+				(orb["node"] as Node).queue_free()
+			_tiger_orbs.remove_at(i)
+
+func _try_pet_tiger() -> void:
+	if not _tiger_mode or _tiger_pet_cd > 0.0:
+		return
+	var dist: float = _walk_pos.distance_to(_tiger.world_pos)
+	if dist > 2.65:
+		_hud.show_toast("ТИГР СЛИШКОМ ДАЛЕКО!", "Подойдите ближе к Императорскому Тигру и нажмите [V].", false, 1.8)
+		return
+	_tiger_pet_cd = 6.0
+	if _is_lan_client():
+		_net.send_pet_tiger_request()
+		_sound.play_event("purr", 0.85)
+		return
+	_grant_tiger_pet_blessing(_get_local_player_idx())
+
+func _grant_tiger_pet_blessing(player_idx: int) -> void:
+	var buff: int = randi_range(1, 5)
+	_player_buffs[player_idx] = buff
+	_tiger.trigger_purr(_walk_pos if player_idx == _get_local_player_idx() else _get_opponent_model().world_pos)
+	_sound.play_event("purr", 0.92)
+	_sound.play_event("powerup", 0.78)
+	_spawn_chalk_puff(Vector3(_tiger.world_pos.x, 0.25, _tiger.world_pos.y))
+	var info := PoolConstants.get_tiger_buff_info(buff)
+	var pname := _get_p1_name() if player_idx == 0 else _get_p2_name()
+	_hud.show_toast("ТИГР МУРЧИТ! БЛАГОСЛОВЕНИЕ ДЛЯ %s" % pname, "%s: %s" % [str(info["name"]), str(info["desc"])], false, 3.2)
+	_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
+	if _is_lan_host():
+		_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_buffs)
+
+func _serialize_tiger_orbs() -> Array:
+	var out: Array = []
+	for o in _tiger_orbs:
+		var p: Vector2 = o["pos"]
+		out.append({"id": int(o["id"]), "x": p.x, "z": p.y, "b": int(o["buff"])})
+	return out
+
+func _apply_network_tiger_orbs(orbs_data: Array) -> void:
+	var incoming_ids: Dictionary = {}
+	for od in orbs_data:
+		if od is Dictionary:
+			incoming_ids[int(od.get("id", -1))] = od
+
+	# Remove disappeared orbs
+	for i in range(_tiger_orbs.size() - 1, -1, -1):
+		var oid: int = int(_tiger_orbs[i]["id"])
+		if not incoming_ids.has(oid):
+			if is_instance_valid(_tiger_orbs[i]["node"]):
+				(_tiger_orbs[i]["node"] as Node).queue_free()
+			_tiger_orbs.remove_at(i)
+
+	# Add newly spawned orbs
+	var existing_ids: Dictionary = {}
+	for o in _tiger_orbs:
+		existing_ids[int(o["id"])] = true
+	for oid in incoming_ids.keys():
+		if not existing_ids.has(oid):
+			var od: Dictionary = incoming_ids[oid]
+			var pos := Vector2(float(od.get("x", 0.0)), float(od.get("z", 0.0)))
+			var buff: int = int(od.get("b", 1))
+			var node := _create_orb_visual(pos, buff)
+			_tiger_orbs.append({"id": oid, "pos": pos, "buff": buff, "node": node})

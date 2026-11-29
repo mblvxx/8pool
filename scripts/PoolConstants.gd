@@ -72,10 +72,47 @@ enum GameMode {
 	CLASSIC_2P = 1,
 	BRAWL_AI = 2,
 	LAN = 3,
+	CHINESE_TIGER_AI = 4,
+}
+
+enum LanSubMode {
+	CLASSIC = 0,
+	BRAWL = 1,
+	CHINESE_TIGER = 2,
+}
+
+enum TigerBuff {
+	NONE = 0,
+	DRAGON_FIRE = 1,
+	JADE_SIGHT = 2,
+	POCKET_MAGNET = 3,
+	CHI_DOUBLE = 4,
+	FROST_STOP = 5,
 }
 
 const LAN_DEFAULT_PORT: int = 45454
 const LAN_DISCOVERY_PORT: int = 45455
+
+static func get_lan_submode_name_ru(submode: int) -> String:
+	match submode:
+		LanSubMode.BRAWL: return "Драка киями (PvP)"
+		LanSubMode.CHINESE_TIGER: return "Китайский бильярд с тигром"
+		_: return "Классика 8-Ball (WPA)"
+
+static func get_tiger_buff_info(buff: int) -> Dictionary:
+	match buff:
+		TigerBuff.DRAGON_FIRE:
+			return {"name": "Огонь Дракона", "desc": "+35% к силе и мощный разлёт шаров!", "color": Color(1.0, 0.42, 0.12)}
+		TigerBuff.JADE_SIGHT:
+			return {"name": "Нефритовый прицел", "desc": "Усиленная линия прицеливания и точность!", "color": Color(0.22, 0.96, 0.62)}
+		TigerBuff.POCKET_MAGNET:
+			return {"name": "Магнит луз", "desc": "Лузы притягивают шары в 1.5 раза сильнее!", "color": Color(0.98, 0.78, 0.18)}
+		TigerBuff.CHI_DOUBLE:
+			return {"name": "Двойной ход Ци", "desc": "Промах без фола не отдаёт ход сопернику!", "color": Color(0.42, 0.80, 1.0)}
+		TigerBuff.FROST_STOP:
+			return {"name": "Ледяной щит битка", "desc": "Биток отскочит от лузы вместо фола!", "color": Color(0.65, 0.92, 1.0)}
+		_:
+			return {"name": "Нет", "desc": "", "color": Color(0.75, 0.82, 0.86)}
 
 enum AIDifficulty {
 	EASY = 0,

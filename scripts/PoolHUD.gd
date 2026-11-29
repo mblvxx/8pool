@@ -13,11 +13,12 @@ signal camera_cycle_requested()
 signal felt_cycle_requested()
 signal mute_toggled(muted: bool)
 signal spin_changed(spin_xy: Vector2)
+signal chalk_requested()
 signal decision_chosen(choice: String)
 signal power_bar_shoot(power_01: float)
 signal lan_lobby_opened(felt_theme: int)
 signal lan_lobby_closed()
-signal lan_host_requested(player_name: String, port: int, felt_theme: int)
+signal lan_host_requested(player_name: String, port: int, felt_theme: int, lan_submode: int)
 signal lan_cancel_host_requested()
 signal lan_join_requested(ip: String, port: int, player_name: String)
 signal lan_refresh_requested()
@@ -47,6 +48,10 @@ var _power_bar: ProgressBar
 var _power_val_lbl: Label
 var _spin_widget: SpinWidget
 var _spin_info_lbl: Label
+var _chalk_bar: ProgressBar
+var _chalk_btn: Button
+var _buff_panel: PanelContainer
+var _buff_lbl: Label
 var _cam_btn: Button
 var _felt_btn: Button
 var _mute_btn: Button
@@ -87,6 +92,8 @@ var _lan_waiting_port_lbl: Label
 var _lan_servers_vbox: VBoxContainer
 var _lan_status_lbl: Label
 var _lan_host_ips: Array[String] = []
+var _lan_submode_btns: Array[Button] = []
+var _selected_lan_submode: int = PoolConstants.LanSubMode.CLASSIC
 
 var _selected_mode: int = PoolConstants.GameMode.CLASSIC_AI
 var _selected_diff: int = PoolConstants.AIDifficulty.MEDIUM
@@ -98,6 +105,7 @@ var _mode_btn_ai: Button
 var _mode_btn_2p: Button
 var _mode_btn_brawl: Button
 var _mode_btn_lan: Button
+var _mode_btn_tiger: Button
 var _start_btn: Button
 var _diff_box: HBoxContainer
 var _diff_btns: Array[Button] = []
@@ -276,9 +284,9 @@ func _build_hud() -> void:
 	# --- EVENT TOAST BANNER (Upper-center below scoreboard) ---
 	_toast_panel = PanelContainer.new()
 	_toast_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_toast_panel.offset_top = 98
-	_toast_panel.offset_left = -280
-	_toast_panel.offset_right = 280
+	_toast_panel.offset_top = 124
+	_toast_panel.offset_left = -290
+	_toast_panel.offset_right = 290
 	_toast_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.92), Color(0.95, 0.78, 0.25, 0.9), 12, 2))
 	_toast_panel.visible = false
 	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -343,6 +351,52 @@ func _build_hud() -> void:
 	_spin_info_lbl.add_theme_font_size_override("font_size", 11)
 	_spin_info_lbl.add_theme_color_override("font_color", Color(0.78, 0.84, 0.88))
 	spin_v.add_child(_spin_info_lbl)
+
+	# Chalk (Мел для кия) Panel
+	var chalk_panel := PanelContainer.new()
+	chalk_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(0.32, 0.68, 1.0, 0.32), 10, 1))
+	bot_hbox.add_child(chalk_panel)
+
+	var chalk_v := VBoxContainer.new()
+	chalk_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	chalk_v.add_theme_constant_override("separation", 5)
+	chalk_panel.add_child(chalk_v)
+
+	_chalk_btn = Button.new()
+	_chalk_btn.text = "Мел: 100% [X]"
+	_chalk_btn.custom_minimum_size = Vector2(126, 28)
+	_chalk_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(_chalk_btn, Color(0.10, 0.24, 0.42, 0.94), Color(0.45, 0.82, 1.0))
+	_chalk_btn.pressed.connect(func(): chalk_requested.emit())
+	chalk_v.add_child(_chalk_btn)
+
+	_chalk_bar = ProgressBar.new()
+	_chalk_bar.min_value = 0.0
+	_chalk_bar.max_value = 100.0
+	_chalk_bar.value = 100.0
+	_chalk_bar.show_percentage = false
+	_chalk_bar.custom_minimum_size = Vector2(126, 10)
+	_chalk_bar.add_theme_stylebox_override("background", _make_panel_style(Color(0.10, 0.13, 0.16), Color(1, 1, 1, 0.14), 4, 1))
+	_chalk_bar.add_theme_stylebox_override("fill", _make_panel_style(Color(0.22, 0.64, 1.0), Color(0, 0, 0, 0), 4, 0))
+	chalk_v.add_child(_chalk_bar)
+
+	# Chinese Tiger / Active Upgrade Pill (below scoreboard)
+	_buff_panel = PanelContainer.new()
+	_buff_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_buff_panel.offset_top = 86
+	_buff_panel.offset_left = -260
+	_buff_panel.offset_right = 260
+	_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
+	_buff_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_buff_panel.visible = false
+	_hud_root.add_child(_buff_panel)
+
+	_buff_lbl = Label.new()
+	_buff_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_buff_lbl.add_theme_font_size_override("font_size", 13)
+	_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.42))
+	_buff_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_buff_panel.add_child(_buff_lbl)
 
 	# Power Meter & Controls Hint Panel
 	var power_panel := PanelContainer.new()
@@ -537,6 +591,13 @@ func _build_start_menu() -> void:
 	_mode_btn_lan.pressed.connect(func(): _select_mode(PoolConstants.GameMode.LAN))
 	mode_grid.add_child(_mode_btn_lan)
 
+	_mode_btn_tiger = Button.new()
+	_mode_btn_tiger.text = "Китайский бильярд с тигром и улучшениями!"
+	_mode_btn_tiger.custom_minimum_size = Vector2(0, 44)
+	_mode_btn_tiger.add_theme_font_size_override("font_size", 15)
+	_mode_btn_tiger.pressed.connect(func(): _select_mode(PoolConstants.GameMode.CHINESE_TIGER_AI))
+	v.add_child(_mode_btn_tiger)
+
 	# AI Difficulty
 	var diff_lbl := Label.new()
 	diff_lbl.text = "СЛОЖНОСТЬ ИИ"
@@ -636,25 +697,48 @@ func _refresh_menu_highlights() -> void:
 	var sel_col := Color(0.14, 0.42, 0.28, 0.96)
 	var brawl_sel := Color(0.62, 0.16, 0.14, 0.98)
 	var lan_sel := Color(0.12, 0.36, 0.56, 0.98)
+	var tiger_sel := Color(0.72, 0.28, 0.06, 0.98)
 	var def_col := Color(0.14, 0.18, 0.22, 0.92)
 	_style_button(_mode_btn_ai, sel_col if _selected_mode == PoolConstants.GameMode.CLASSIC_AI else def_col)
 	_style_button(_mode_btn_2p, sel_col if _selected_mode == PoolConstants.GameMode.CLASSIC_2P else def_col)
 	_style_button(_mode_btn_brawl, brawl_sel if _selected_mode == PoolConstants.GameMode.BRAWL_AI else Color(0.28, 0.13, 0.13, 0.92), Color(1.0, 0.55, 0.25))
 	_style_button(_mode_btn_lan, lan_sel if _selected_mode == PoolConstants.GameMode.LAN else Color(0.11, 0.20, 0.28, 0.92), Color(0.45, 0.85, 1.0))
+	_style_button(_mode_btn_tiger, tiger_sel if _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI else Color(0.32, 0.16, 0.06, 0.94), Color(1.0, 0.80, 0.25))
 	if _start_btn:
 		if _selected_mode == PoolConstants.GameMode.LAN:
 			_start_btn.text = "ОТКРЫТЬ ЛОББИ LAN"
 			_style_button(_start_btn, Color(0.11, 0.38, 0.58, 0.98), Color(0.55, 0.90, 1.0))
+		elif _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI:
+			_start_btn.text = "НАЧАТЬ КИТАЙСКИЙ БИЛЬЯРД"
+			_style_button(_start_btn, Color(0.74, 0.24, 0.08, 0.98), Color(1.0, 0.86, 0.32))
 		else:
 			_start_btn.text = "НАЧАТЬ ПАРТИЮ"
 			_style_button(_start_btn, Color(0.11, 0.46, 0.25, 0.98), Color(1.0, 0.88, 0.40))
-	var uses_ai: bool = (_selected_mode == PoolConstants.GameMode.CLASSIC_AI or _selected_mode == PoolConstants.GameMode.BRAWL_AI)
+	var uses_ai: bool = (
+		_selected_mode == PoolConstants.GameMode.CLASSIC_AI
+		or _selected_mode == PoolConstants.GameMode.BRAWL_AI
+		or _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI
+	)
 	_diff_box.modulate.a = 1.0 if uses_ai else 0.4
 	for i in range(_diff_btns.size()):
 		_diff_btns[i].disabled = not uses_ai
 		_style_button(_diff_btns[i], sel_col if i == _selected_diff else def_col)
 	for i in range(_felt_menu_btns.size()):
 		_style_button(_felt_menu_btns[i], sel_col if i == _selected_felt else def_col)
+
+func _select_lan_submode(submode: int) -> void:
+	_selected_lan_submode = submode
+	_refresh_lan_submode_buttons()
+
+func _refresh_lan_submode_buttons() -> void:
+	var cols := [
+		Color(0.14, 0.42, 0.28, 0.96),
+		Color(0.62, 0.16, 0.14, 0.98),
+		Color(0.72, 0.28, 0.06, 0.98),
+	]
+	var def_col := Color(0.14, 0.18, 0.22, 0.92)
+	for i in range(_lan_submode_btns.size()):
+		_style_button(_lan_submode_btns[i], cols[i] if i == _selected_lan_submode else def_col, Color(1.0, 0.86, 0.35))
 
 func _style_line_edit(le: LineEdit) -> void:
 	var normal := _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(1, 1, 1, 0.22), 8, 1)
@@ -802,14 +886,42 @@ func _build_lan_lobby_modal() -> void:
 	_lan_controls_box.add_theme_constant_override("separation", 12)
 	v.add_child(_lan_controls_box)
 
-	# 1. Host Game Box
+	# 1. Host Game Box (with LAN Game Mode Selector!)
 	var host_panel := PanelContainer.new()
 	host_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.14, 0.92), Color(1, 1, 1, 0.14), 10, 1))
 	_lan_controls_box.add_child(host_panel)
 
+	var host_v := VBoxContainer.new()
+	host_v.add_theme_constant_override("separation", 8)
+	host_panel.add_child(host_v)
+
+	var lan_mode_lbl := Label.new()
+	lan_mode_lbl.text = "РЕЖИМ ИГРЫ ПРИ СОЗДАНИИ СЕРВЕРА (ХОСТ):"
+	lan_mode_lbl.add_theme_font_size_override("font_size", 12)
+	lan_mode_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
+	host_v.add_child(lan_mode_lbl)
+
+	var lan_mode_h := HBoxContainer.new()
+	lan_mode_h.add_theme_constant_override("separation", 8)
+	host_v.add_child(lan_mode_h)
+
+	var lan_mode_names := ["Классика 8-Ball", "Драка киями (PvP)", "Китайский с тигром"]
+	_lan_submode_btns.clear()
+	for i in range(3):
+		var mb := Button.new()
+		mb.text = lan_mode_names[i]
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mb.custom_minimum_size = Vector2(0, 34)
+		mb.add_theme_font_size_override("font_size", 12)
+		var sub_idx := i
+		mb.pressed.connect(func(): _select_lan_submode(sub_idx))
+		lan_mode_h.add_child(mb)
+		_lan_submode_btns.append(mb)
+	_refresh_lan_submode_buttons()
+
 	var host_h := HBoxContainer.new()
 	host_h.add_theme_constant_override("separation", 10)
-	host_panel.add_child(host_h)
+	host_v.add_child(host_h)
 
 	var hp_lbl := Label.new()
 	hp_lbl.text = "Порт:"
@@ -832,7 +944,7 @@ func _build_lan_lobby_modal() -> void:
 		var p: int = int(_lan_host_port_edit.text.to_int())
 		if p < 1024 or p > 65535:
 			p = PoolConstants.LAN_DEFAULT_PORT
-		lan_host_requested.emit(_lan_name_edit.text, p, _selected_felt)
+		lan_host_requested.emit(_lan_name_edit.text, p, _selected_felt, _selected_lan_submode)
 	)
 	host_h.add_child(host_btn)
 
@@ -1050,24 +1162,30 @@ func _build_rules_modal() -> void:
 • Забитие 8-ки раньше времени, в незаказанную лузу или с фолом (например, вместе с битком) = [b]мгновенное поражение[/b].
 
 [b][color=#f4d35e]6. Управление (3D от первого лица)[/color][/b]
-• [b]W / A / S / D[/b] + [b]Мышь[/b] — свободно ходить вокруг стола и осматривать позицию в 3D.
+• [b]W / A / S / D[/b] + [b]Мышь[/b] — ходить вокруг стола. [b]Shift[/b] — [b]Спринт[/b]! [b]Пробел[/b] (при ходьбе) — [b]Прыжок[/b]!
+• [b]X[/b] (или кнопка «Мел») — [b]натереть кий мелком[/b]! Без мела при сильном винте возможен кикс (соскальзывание наклейки).
 • [b]E[/b] или [b]ЛКМ[/b] — наклониться к битку в стойку для удара (по направлению вашего взгляда!).
 • В стойке: [b]Мышь влево/вправо[/b] — точный прицел ([b]Shift[/b] — микро-прицел), [b]Мышь вверх/вниз[/b] или [b]Колёсико[/b] — высота обзора.
-• [b]Зажать ЛКМ и потянуть мышь назад → отпустить[/b] (или [b]Пробел[/b]) — удар. [b]ПКМ[/b] — отмена удара / встать и снова обойти стол.
+• [b]Зажать ЛКМ и потянуть мышь назад → отпустить[/b] (или [b]Пробел[/b] в стойке) — удар. [b]ПКМ[/b] — отмена удара / встать.
 • [b]Стрелки[/b] (или виджет винта) — накат / оттяжка / боковой винт ([b]Backspace[/b] — сброс).
-• [b]1–6[/b] (или [b]Q[/b] глядя на лузу) — заказ лузы для 8-ки. [b]Tab[/b] — освободить/захватить курсор. [b]C[/b] — переключить режим камеры (Ходьба 3D / Орбита 3D).
+• [b]1–6[/b] (или [b]Q[/b] глядя на лузу) — заказ лузы для 8-ки. [b]Tab[/b] — курсор. [b]C[/b] — камера (Ходьба 3D / Орбита 3D).
 
-[b][color=#ff7b54]7. Режим «Драка киями» (Барный хаос — без HP!)[/color][/b]
-• [b]F[/b] (или [b]ЛКМ[/b] глядя на соперника) — удар кием! Оглушает ИИ, сбивает прицел и сметает шары на столе. 2 быстрых удара валят ИИ с ног!
-• [b]T[/b] — схватить бильярдный шар со стола в руку; повторно [b]T[/b] (или [b]ЛКМ[/b]) — [b]швырнуть шар[/b] прямо в ИИ (сбивает с ног на 3 сек!) или в пирамиду!
+[b][color=#ff7b54]7. Режим «Драка киями» (Барный хаос — ИИ и LAN PvP!)[/color][/b]
+• [b]F[/b] (или [b]ЛКМ[/b] глядя на соперника) — удар кием! Оглушает соперника, сбивает прицел и сметает шары на столе. 2 быстрых удара валят с ног!
+• [b]T[/b] — схватить бильярдный шар со стола в руку; повторно [b]T[/b] (или [b]ЛКМ[/b]) — [b]швырнуть шар[/b] прямо в соперника (нокдаун!) или в пирамиду!
 • [b]G[/b] — бросить синий мелок.
-• [b]ПКМ[/b] (удерживать при ходьбе) — блок и парирование кием! Отбивает удары ИИ и даже [b]отражает летящие в вас шары обратно в ИИ[/b]!
-• Полосок здоровья нет — победить нужно по-настоящему, забив 8-ку посреди полного хаоса!
+• [b]ПКМ[/b] (удерживать при ходьбе) — блок и парирование кием! Отбивает удары и [b]отражает летящие шары обратно[/b]!
 
-[b][color=#5ecbff]8. Игра по локальной сети (LAN) и выход[/color][/b]
+[b][color=#ffb833]8. Режим «Китайский бильярд с тигром и улучшениями»[/color][/b]
+• Вокруг стола бродит [b]Императорский Тигр[/b] среди светящихся китайских фонарей! Он периодически рычит и может ударить лапой по борту.
+• Подойдите к тигру и нажмите [b]V[/b], чтобы [b]погладить тигра[/b] — он замурчит и даст вам случайное мощное улучшение!
+• На сукне появляются золотые [b]Сферы Ци[/b] — пробейте по ним битком или шаром, чтобы получить одно из 5 улучшений:
+  — [b]Огонь Дракона[/b] (+35% к силе удара), [b]Нефритовый прицел[/b] (удлинённая линия прицела), [b]Магнит луз[/b] (лузы притягивают шары), [b]Двойной ход Ци[/b] (промах без фола сохраняет ход), [b]Ледяной щит битка[/b] (спасает биток от падения в лузу!).
+
+[b][color=#5ecbff]9. Игра по локальной сети (LAN) и выход[/color][/b]
 • В главном меню выберите [b]«По локальной сети (LAN)»[/b] → [b]«Открыть лобби LAN»[/b].
-• Один игрок нажимает [b]«Создать игру (Хост)»[/b], а второй в той же Wi-Fi/LAN сети выбирает стол из списка или вводит IP хоста (по умолчанию порт [b]45454[/b]).
-• Во время партии вы свободно ходите вокруг стола и видите соперника и его кий в реальном времени!
+• Хост выбирает режим ([b]Классика 8-Ball[/b], [b]Драка киями PvP[/b] или [b]Китайский с тигром[/b]) и запускает сервер.
+• Второй игрок в той же Wi-Fi/LAN сети находит стол в списке или вводит IP хоста (порт [b]45454[/b]).
 • Нажмите [b]Esc[/b], чтобы открыть меню паузы, вернуться в главное меню или выйти из игры."""
 	v.add_child(rt)
 
@@ -1236,7 +1354,8 @@ func set_lan_hosting_state(hosting: bool, port: int = PoolConstants.LAN_DEFAULT_
 	if hosting:
 		_lan_host_ips = local_ips
 		_lan_ip_display.text = ", ".join(local_ips) if not local_ips.is_empty() else "127.0.0.1"
-		_lan_waiting_port_lbl.text = "Порт: %d  •  Автопоиск в LAN активен" % port
+		var m_txt := PoolConstants.get_lan_submode_name_ru(_selected_lan_submode)
+		_lan_waiting_port_lbl.text = "Порт: %d  •  Режим: %s" % [port, m_txt]
 
 func set_lan_status(text: String, is_error: bool = false) -> void:
 	if _lan_status_lbl:
@@ -1278,7 +1397,9 @@ func update_lan_servers(servers: Array[Dictionary]) -> void:
 		var ip_str: String = str(srv.get("ip", "127.0.0.1"))
 		var port_num: int = int(srv.get("port", PoolConstants.LAN_DEFAULT_PORT))
 		var felt_num: int = int(srv.get("felt_theme", 0))
+		var mode_num: int = int(srv.get("lan_submode", 0))
 		var felt_cols := PoolConstants.get_felt_colors(felt_num)
+		var mode_str := PoolConstants.get_lan_submode_name_ru(mode_num)
 
 		var title_l := Label.new()
 		title_l.text = "%s  (%s:%d)" % [h_name, ip_str, port_num]
@@ -1287,7 +1408,7 @@ func update_lan_servers(servers: Array[Dictionary]) -> void:
 		info_v.add_child(title_l)
 
 		var sub_l := Label.new()
-		sub_l.text = "Классический 8-Ball • Сукно: " + str(felt_cols["name"])
+		sub_l.text = "%s • Сукно: %s" % [mode_str, str(felt_cols["name"])]
 		sub_l.add_theme_font_size_override("font_size", 11)
 		sub_l.add_theme_color_override("font_color", Color(0.70, 0.82, 0.88))
 		info_v.add_child(sub_l)
@@ -1432,10 +1553,44 @@ func update_camera_label(cam_mode: int) -> void:
 	match cam_mode:
 		PoolConstants.CameraMode.WALK_3D:
 			_cam_btn.text = "Режим: Ходьба 3D [C]"
-			_hint_lbl.text = "WASD: ходить | E/ЛКМ: к удару | ЛКМ назад / Пробел: удар | Стрелки: винт | Tab: курсор | Esc: пауза"
+			_hint_lbl.text = "WASD: ходить | Shift: спринт | Пробел: прыжок | X: мел | E/ЛКМ: к удару | Esc: пауза"
 		PoolConstants.CameraMode.ORBIT_3D:
 			_cam_btn.text = "Режим: Орбита 3D [C]"
-			_hint_lbl.text = "ПКМ + мышь (или WASD): камера | ЛКМ назад / Пробел: удар | Колёсико: зум | Esc: пауза"
+			_hint_lbl.text = "ПКМ + мышь (или WASD): камера | ЛКМ назад / Пробел: удар | X: мел | Колёсико: зум | Esc: пауза"
+
+func update_chalk(chalk_01: float) -> void:
+	var pct: int = int(round(clampf(chalk_01, 0.0, 1.0) * 100.0))
+	if _chalk_bar:
+		_chalk_bar.value = float(pct)
+		var fill_col := Color(0.20, 0.66, 1.0)
+		if chalk_01 < 0.25:
+			fill_col = Color(0.96, 0.28, 0.22)
+		elif chalk_01 < 0.55:
+			fill_col = Color(0.96, 0.72, 0.22)
+		_chalk_bar.add_theme_stylebox_override("fill", _make_panel_style(fill_col, Color(0, 0, 0, 0), 4, 0))
+	if _chalk_btn:
+		_chalk_btn.text = "Мел: %d%% [X]" % pct
+		if chalk_01 < 0.25:
+			_style_button(_chalk_btn, Color(0.45, 0.14, 0.12, 0.96), Color(1.0, 0.45, 0.35))
+		else:
+			_style_button(_chalk_btn, Color(0.10, 0.24, 0.42, 0.94), Color(0.45, 0.82, 1.0))
+
+func update_tiger_buff(buff_id: int, visible_flag: bool) -> void:
+	if not _buff_panel or not _buff_lbl:
+		return
+	_buff_panel.visible = visible_flag
+	if not visible_flag:
+		return
+	if buff_id == PoolConstants.TigerBuff.NONE:
+		_buff_lbl.text = "КИТАЙСКИЙ БИЛЬЯРД С ТИГРОМ • Соберите Сферу Ци на столе или погладьте тигра [V]!"
+		_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.46))
+		_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
+	else:
+		var info := PoolConstants.get_tiger_buff_info(buff_id)
+		var col: Color = info["color"]
+		_buff_lbl.text = "УЛУЧШЕНИЕ: %s — %s" % [str(info["name"]).to_upper(), str(info["desc"])]
+		_buff_lbl.add_theme_color_override("font_color", col.lightened(0.2))
+		_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.08, 0.10, 0.94), col, 10, 2))
 
 func set_crosshair_visible(show_dot: bool) -> void:
 	if _crosshair:

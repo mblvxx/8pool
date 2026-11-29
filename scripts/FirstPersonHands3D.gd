@@ -14,6 +14,9 @@ var _brawl_root: Node3D
 var _brawl_cue_pivot: Node3D
 var _brawl_left_hand: Node3D
 var _brawl_held_ball: MeshInstance3D
+var _chalk_root: Node3D
+var _chalk_cue_pivot: Node3D
+var _chalk_hand_pivot: Node3D
 
 var _striking: bool = false
 var _strike_t: float = 0.0
@@ -25,6 +28,7 @@ var _brawl_blocking: bool = false
 var _brawl_block_blend: float = 0.0
 var _brawl_bob: float = 0.0
 var _brawl_throw_t: float = 0.0
+var _chalk_anim_t: float = 0.0
 
 func _ready() -> void:
 	_build_hands()
@@ -263,6 +267,61 @@ func _build_hands() -> void:
 	_brawl_held_ball.visible = false
 	_brawl_left_hand.add_child(_brawl_held_ball)
 
+	# ==========================================================
+	# 5. FIRST-PERSON CUE CHALKING RIG (Rubbing blue chalk cube on tip!)
+	# ==========================================================
+	_chalk_root = Node3D.new()
+	_chalk_root.visible = false
+	add_child(_chalk_root)
+
+	_chalk_cue_pivot = Node3D.new()
+	_chalk_cue_pivot.position = Vector3(0.04, -0.14, -0.44)
+	_chalk_cue_pivot.rotation_degrees = Vector3(18.0, -10.0, 26.0)
+	_chalk_root.add_child(_chalk_cue_pivot)
+
+	var mat_ferrule := _make_mat(Color(0.96, 0.95, 0.90), 0.14, 0.04)
+	var mat_chalk_blue := _make_mat(Color(0.14, 0.48, 0.88), 0.88)
+	var mat_chalk_paper := _make_mat(Color(0.10, 0.24, 0.56), 0.72)
+
+	# Tapered maple shaft rising toward camera center, ivory ferrule & blue leather tip at y=0
+	_add_cyl(_chalk_cue_pivot, Vector3(0.0, -0.22, 0.0), 0.0068, 0.0108, 0.40, mat_maple)
+	_add_cyl(_chalk_cue_pivot, Vector3(0.0, -0.012, 0.0), 0.0065, 0.0068, 0.024, mat_ferrule)
+	_add_cyl(_chalk_cue_pivot, Vector3(0.0, 0.004, 0.0), 0.0062, 0.0065, 0.010, mat_tip)
+
+	# Right hand supporting shaft lower down
+	_add_mesh(_chalk_cue_pivot, grip_palm, Vector3(0.018, -0.16, 0.004), mat_skin, Vector3(0, 90, 0))
+	for fi in range(4):
+		_add_articulated_finger(_chalk_cue_pivot, Vector3(0.014, -0.18 + float(fi) * 0.015, 0.010), Vector3(0, 22, 0), 0.026, 0.022, 0.0085, 76.0, mat_skin, mat_nail)
+	_add_mesh(_chalk_cue_pivot, forearm_mesh, Vector3(0.055, -0.30, 0.075), mat_skin, Vector3(26, 0, -18))
+
+	# Left hand holding classic square blue Master chalk cube over the tip!
+	_chalk_hand_pivot = Node3D.new()
+	_chalk_hand_pivot.position = Vector3(-0.02, -0.08, -0.42)
+	_chalk_root.add_child(_chalk_hand_pivot)
+
+	var cube_outer := MeshInstance3D.new()
+	var cbox := BoxMesh.new()
+	cbox.size = Vector3(0.028, 0.026, 0.028)
+	cube_outer.mesh = cbox
+	cube_outer.position = Vector3(0.042, 0.012, -0.010)
+	cube_outer.material_override = mat_chalk_paper
+	_chalk_hand_pivot.add_child(cube_outer)
+
+	var chalk_face := MeshInstance3D.new()
+	var cfbox := BoxMesh.new()
+	cfbox.size = Vector3(0.025, 0.006, 0.025)
+	chalk_face.mesh = cfbox
+	chalk_face.position = Vector3(0.042, -0.002, -0.010)
+	chalk_face.material_override = mat_chalk_blue
+	_chalk_hand_pivot.add_child(chalk_face)
+
+	_add_mesh(_chalk_hand_pivot, bridge_palm_mesh, Vector3(-0.028, 0.016, 0.028), mat_skin, Vector3(-72.0, 24.0, -16.0))
+	_add_articulated_finger(_chalk_hand_pivot, Vector3(0.012, 0.022, -0.008), Vector3(-16.0, 48.0, 8.0), 0.028, 0.024, 0.0086, 46.0, mat_skin, mat_nail)
+	_add_articulated_finger(_chalk_hand_pivot, Vector3(0.008, 0.012, 0.008), Vector3(-10.0, 56.0, 12.0), 0.028, 0.024, 0.0086, 52.0, mat_skin, mat_nail)
+	_add_articulated_finger(_chalk_hand_pivot, Vector3(0.016, 0.006, -0.022), Vector3(12.0, 35.0, 24.0), 0.024, 0.020, 0.0094, 34.0, mat_skin_warm, mat_nail)
+	_add_mesh(_chalk_hand_pivot, forearm_mesh, Vector3(-0.10, -0.06, 0.13), mat_skin, Vector3(-68, -28, 0))
+	_add_mesh(_chalk_hand_pivot, cuff_mesh, Vector3(-0.16, -0.12, 0.22), mat_cuff, Vector3(68, -28, 0))
+
 func _add_cyl(parent: Node3D, pos: Vector3, rt: float, rb: float, h: float, mat: Material, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
@@ -321,17 +380,39 @@ func update_ball_in_hand(cue_ball_pos: Vector2, viewer_pos: Vector2) -> void:
 	_place_hand.position = Vector3(cue_ball_pos.x, PoolConstants.BALL_RADIUS * 0.85, cue_ball_pos.y)
 	_place_hand.rotation.y = yaw
 
-func update_brawl_view(cam_xform: Transform3D, is_moving: bool, is_blocking: bool) -> void:
-	if _striking:
+func update_brawl_view(cam_xform: Transform3D, is_moving: bool, is_blocking: bool, is_sprinting: bool = false) -> void:
+	if _striking or _chalk_anim_t > 0.0:
 		return
 	visible = true
 	_aim_root.visible = false
 	_place_hand.visible = false
+	_chalk_root.visible = false
 	_brawl_root.visible = true
 	_brawl_blocking = is_blocking
 	_brawl_root.global_transform = cam_xform
 	if is_moving:
-		_brawl_bob += 0.16
+		_brawl_bob += 0.28 if is_sprinting else 0.16
+
+func trigger_chalk_animation() -> void:
+	_chalk_anim_t = 0.85
+
+func is_chalking() -> bool:
+	return _chalk_anim_t > 0.0
+
+func update_chalk_view(cam_xform: Transform3D) -> void:
+	if _chalk_anim_t <= 0.0:
+		return
+	visible = true
+	_aim_root.visible = false
+	_place_hand.visible = false
+	_brawl_root.visible = false
+	_chalk_root.visible = true
+	_chalk_root.global_transform = cam_xform
+
+func get_chalk_tip_world_pos() -> Vector3:
+	if _chalk_cue_pivot and _chalk_root.visible:
+		return _chalk_cue_pivot.global_position
+	return global_position
 
 func trigger_brawl_swing() -> void:
 	_brawl_swing_t = 0.34
@@ -349,9 +430,10 @@ func trigger_brawl_throw() -> void:
 	_brawl_throw_t = 0.28
 
 func hide_all() -> void:
-	if not _striking:
+	if not _striking and _chalk_anim_t <= 0.0:
 		visible = false
 		_brawl_root.visible = false
+		_chalk_root.visible = false
 
 func trigger_strike_animation(power_01: float) -> void:
 	_striking = true
@@ -359,6 +441,22 @@ func trigger_strike_animation(power_01: float) -> void:
 	_strike_start_z = _grip_base_z + power_01 * 0.34
 
 func _process(delta: float) -> void:
+	if _chalk_anim_t > 0.0:
+		_chalk_anim_t = maxf(0.0, _chalk_anim_t - delta)
+		var p: float = 1.0 - (_chalk_anim_t / 0.85)
+		var raise: float = sin(clampf(p * 1.15, 0.0, 1.0) * PI)
+		var rub_x: float = sin(p * TAU * 4.5) * 0.018
+		var rub_z: float = cos(p * TAU * 4.5) * 0.014
+		var twist: float = sin(p * TAU * 4.5) * 0.38
+		_chalk_cue_pivot.position = Vector3(0.05, lerpf(-0.28, -0.13, clampf(raise * 1.6, 0.0, 1.0)), -0.44)
+		_chalk_cue_pivot.rotation_degrees = Vector3(18.0, -10.0 + sin(p * TAU * 2.0) * 8.0, 26.0)
+		_chalk_hand_pivot.position = Vector3(-0.002 + rub_x, lerpf(-0.22, -0.105, clampf(raise * 1.6, 0.0, 1.0)) + absf(rub_x) * 0.25, -0.43 + rub_z)
+		_chalk_hand_pivot.rotation = Vector3(0.08, twist, -0.12 + rub_x * 4.0)
+		if _chalk_anim_t <= 0.0:
+			_chalk_root.visible = false
+			if not _striking and not _brawl_root.visible and not _aim_root.visible and not _place_hand.visible:
+				visible = false
+
 	if _brawl_root.visible:
 		_brawl_block_blend = lerpf(_brawl_block_blend, 1.0 if _brawl_blocking else 0.0, clampf(delta * 14.0, 0.0, 1.0))
 		var bob_y: float = sin(_brawl_bob) * 0.012

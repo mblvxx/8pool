@@ -39,6 +39,11 @@ var shot_rail_after_contact: bool = false
 var shot_break_rail_balls: Dictionary = {}
 var pending_audio_events: Array[Dictionary] = []
 
+# Chinese Tiger & upgrade modifiers (reset per shot by Main)
+var pocket_magnet_scale: float = 1.0
+var frost_anti_scratch: bool = false
+var frost_saved_cue: bool = false
+
 func _init() -> void:
 	cushion_segments = PoolConstants.get_cushion_segments()
 	pocket_centers = PoolConstants.get_pocket_centers()
@@ -60,18 +65,45 @@ func reset_shot_telemetry() -> void:
 	shot_break_rail_balls.clear()
 	pending_audio_events.clear()
 
-func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2) -> void:
+func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2, chalk_01: float = 1.0, dragon_fire: bool = false) -> bool:
 	## direction: unit Vector2 in XZ plane
 	## power_01: normalized shot power in [0.0, 1.0]
 	## english_xy: tip contact offset in [-0.72, 0.72] where x>0 = right English, y>0 = topspin/follow
+	## chalk_01: cue tip chalk level in [0.0, 1.0]; low chalk + heavy spin can cause a miscue!
+	## Returns true if a miscue occurred.
 	reset_shot_telemetry()
+	frost_saved_cue = false
 	var cue := balls[0]
 	if cue.pocketed or cue.dropping:
-		return
+		return false
 
 	var base_dir := direction.normalized()
 	var curved_p: float = pow(clampf(power_01, 0.02, 1.0), 1.38)
 	var speed: float = lerpf(PoolConstants.MIN_SHOT_SPEED, PoolConstants.MAX_SHOT_SPEED, curved_p)
+	if dragon_fire:
+		speed *= 1.32
+
+	# Check realistic miscue (КИКС) when hitting with strong English on a dry unchalked tip!
+	var spin_mag: float = english_xy.length()
+	var is_miscue: bool = false
+	if chalk_01 < 0.22 and spin_mag > 0.28 and power_01 > 0.34:
+		var miscue_chance: float = clampf((0.24 - chalk_01) * 2.2 * (spin_mag / 0.72), 0.12, 0.68)
+		if randf() < miscue_chance:
+			is_miscue = true
+
+	if is_miscue:
+		var slip_angle: float = signf(english_xy.x if absf(english_xy.x) > 0.05 else (1.0 if randf() > 0.5 else -1.0)) * randf_range(0.18, 0.34)
+		var slip_dir := base_dir.rotated(slip_angle).normalized()
+		cue.vel = slip_dir * (speed * 0.36)
+		cue.height = 0.0
+		cue.vel_y = 0.25
+		cue.spin = Vector3(randf_range(-12.0, 12.0), randf_range(-20.0, 20.0), randf_range(-12.0, 12.0))
+		pending_audio_events.append({
+			"type": "miscue",
+			"intensity": 0.95,
+			"pos": cue.pos,
+		})
+		return true
 
 	# Authentic subtle cue-ball squirt (deflection opposite side struck, ~0.85 deg max)
 	var squirt_rad: float = -english_xy.x * deg_to_rad(0.95) * clampf(power_01 * 1.1, 0.2, 1.0)
@@ -87,15 +119,12 @@ func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2) 
 	var roll_axis_z: float = -dir.x
 	var natural_omega: float = speed / r
 
-	# Solid-sphere tip offset mechanics: omega = (5 / 2) * (offset / R) * (v / R)
-	# At y = 0 (center): pure stun (omega_roll = 0 initially).
-	# At y = +0.4: natural roll immediately. At y = +0.72: strong topspin follow.
-	# At y = -0.72: strong backspin draw!
-	var follow_omega: float = natural_omega * (english_xy.y * 2.55)
-	var side_omega: float = english_xy.x * natural_omega * 1.85
+	# Chalk grip bonus: freshly chalked tip grips spin crisply; dry tip loses spin efficiency
+	var chalk_grip: float = lerpf(0.72, 1.08, clampf(chalk_01, 0.0, 1.0))
+	var follow_omega: float = natural_omega * (english_xy.y * 2.55 * chalk_grip)
+	var side_omega: float = english_xy.x * natural_omega * 1.85 * chalk_grip
 
 	# Authentic Swerve / Masse component due to real 4.5-deg cue elevation!
-	# Gives a gentle spin component around the direction of motion so strong English curves the cue ball!
 	var cue_elev_sin: float = sin(deg_to_rad(5.5))
 	var swerve_omega: float = -side_omega * cue_elev_sin * 1.35
 
@@ -110,6 +139,7 @@ func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2) 
 		"intensity": clampf(power_01, 0.14, 1.0),
 		"pos": cue.pos,
 	})
+	return false
 
 func is_any_ball_moving() -> bool:
 	for b in balls:
@@ -195,7 +225,7 @@ func _substep(dt: float) -> void:
 			var dq := Quaternion(b.spin / omega_len, omega_len * dt)
 			b.quat = (dq * b.quat).normalized()
 
-	# 2. Pocket shelf lip & drop detection
+	# 2. Pocket shelf lip & drop detection (with Frost Shield & Pocket Magnet support!)
 	for b in balls:
 		if b.pocketed or b.dropping:
 			continue
@@ -203,8 +233,17 @@ func _substep(dt: float) -> void:
 			var pc: Vector2 = pocket_centers[p_idx]
 			var pr: float = pocket_radii[p_idx]
 			var d: float = b.pos.distance_to(pc)
-			# Authentic pocket shelf gravity tip-in when center crosses past the slate cutout edge
-			if d < pr * 0.94:
+			# Frost Shield: bounce cue ball safely away from pocket lip once!
+			if b.id == 0 and frost_anti_scratch and d < pr * 1.08:
+				var save_dir: Vector2 = (Vector2.ZERO - b.pos).normalized()
+				b.pos = pc + (b.pos - pc).normalized() * (pr * 1.18)
+				b.vel = save_dir * maxf(b.vel.length() * 0.65, 0.55)
+				frost_anti_scratch = false
+				frost_saved_cue = true
+				pending_audio_events.append({"type": "powerup", "intensity": 0.9, "pos": pc})
+				break
+			var drop_mult: float = 1.08 if (b.id != 0 and pocket_magnet_scale > 1.01) else 0.94
+			if d < pr * drop_mult:
 				b.dropping = true
 				b.pocket_id = p_idx
 				b.vel *= 0.42
@@ -216,6 +255,9 @@ func _substep(dt: float) -> void:
 					"pos": pc,
 				})
 				break
+			elif b.id != 0 and pocket_magnet_scale > 1.01 and d < pr * 2.45:
+				var to_p_mag: Vector2 = (pc - b.pos) / maxf(d, 0.001)
+				b.vel += to_p_mag * (2.6 * pocket_magnet_scale * dt)
 			elif d < pr * 1.12 and b.vel.length() < 0.35:
 				# Gentle slate shelf chamfer pull near the lip for slow hanging balls
 				var to_p: Vector2 = (pc - b.pos) / maxf(d, 0.001)
