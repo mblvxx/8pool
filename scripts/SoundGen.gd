@@ -28,6 +28,13 @@ var _snd_purr: AudioStreamWAV
 var _snd_powerup: AudioStreamWAV
 var _snd_jump: AudioStreamWAV
 var _snd_land: AudioStreamWAV
+var _snd_vape_inhale: AudioStreamWAV
+var _snd_vape_exhale: AudioStreamWAV
+var _snd_case_tick: AudioStreamWAV
+var _snd_case_open: AudioStreamWAV
+var _snd_case_drop: AudioStreamWAV
+var _snd_case_gold: AudioStreamWAV
+var _snd_phone_pop: AudioStreamWAV
 
 var _last_ball_sound_ms: int = 0
 var muted: bool = false
@@ -55,6 +62,13 @@ func _ready() -> void:
 	_snd_powerup = _gen_powerup_chime()
 	_snd_jump = _gen_jump()
 	_snd_land = _gen_land()
+	_snd_vape_inhale = _gen_vape_inhale()
+	_snd_vape_exhale = _gen_vape_exhale()
+	_snd_case_tick = _gen_case_tick()
+	_snd_case_open = _gen_case_open()
+	_snd_case_drop = _gen_case_drop()
+	_snd_case_gold = _gen_case_gold()
+	_snd_phone_pop = _gen_phone_pop()
 
 func play_event(event_type: String, intensity: float = 0.8) -> void:
 	if muted:
@@ -100,6 +114,20 @@ func play_event(event_type: String, intensity: float = 0.8) -> void:
 			_play_stream(_snd_jump, -10.0, randf_range(0.95, 1.08))
 		"land":
 			_play_stream(_snd_land, -10.5, randf_range(0.92, 1.08))
+		"vape_inhale":
+			_play_stream(_snd_vape_inhale, -6.5, randf_range(0.96, 1.05))
+		"vape_exhale":
+			_play_stream(_snd_vape_exhale, -5.5, randf_range(0.94, 1.06))
+		"case_tick":
+			_play_stream(_snd_case_tick, -7.5, randf_range(0.97, 1.04))
+		"case_open":
+			_play_stream(_snd_case_open, -6.0, 1.0)
+		"case_drop":
+			_play_stream(_snd_case_drop, -5.0, 1.0)
+		"case_gold":
+			_play_stream(_snd_case_gold, -2.5, 1.0)
+		"phone_pop":
+			_play_stream(_snd_phone_pop, -8.5, randf_range(0.96, 1.05))
 
 func _play_stream(stream: AudioStreamWAV, vol_db: float, pitch: float) -> void:
 	var p := _players[_next_player]
@@ -411,4 +439,129 @@ func _gen_land() -> AudioStreamWAV:
 		var s: float = sin(TAU * lerpf(115.0, 58.0, t / dur) * t) * 0.55 * exp(-t * 32.0)
 		s += rng.randf_range(-0.25, 0.25) * exp(-t * 85.0)
 		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_vape_inhale() -> AudioStreamWAV:
+	# Authentic e-cig coil sizzle/crackle + smooth air draw
+	var dur: float = 0.58
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 777
+	var lp: float = 0.0
+	var hp_prev: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env: float = sin(PI * clampf(t / dur, 0.0, 1.0))
+		var white: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.16)
+		var hp: float = white - hp_prev * 0.85
+		hp_prev = white
+		# Tiny micro-pops from hot vaporizer coil
+		var pop: float = 0.0
+		if rng.randf() < 0.008:
+			pop = rng.randf_range(-0.85, 0.85)
+		var s: float = (lp * 0.42 + hp * 0.26 + pop * 0.35) * env
+		buf[i] = clampf(s * 0.88, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_vape_exhale() -> AudioStreamWAV:
+	# Warm airy cloud exhale whoosh
+	var dur: float = 0.72
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 808
+	var lp: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var frac: float = clampf(t / dur, 0.0, 1.0)
+		var env: float = pow(sin(PI * frac), 0.7) * exp(-frac * 0.9)
+		var white: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, lerpf(0.24, 0.07, frac))
+		buf[i] = clampf(lp * env * 0.92, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_case_tick() -> AudioStreamWAV:
+	# Crisp CS:GO roulette slot tick!
+	var dur: float = 0.032
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 901
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * 1850.0 * t) * 0.55 * exp(-t * 190.0)
+		s += sin(TAU * 3400.0 * t) * 0.30 * exp(-t * 260.0)
+		s += rng.randf_range(-0.35, 0.35) * exp(-t * 340.0)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_case_open() -> AudioStreamWAV:
+	# Metallic CS:GO case latch unlock clack + low mechanical thump
+	var dur: float = 0.22
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 902
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * 180.0 * t) * 0.48 * exp(-t * 36.0)
+		s += sin(TAU * 1240.0 * t) * 0.34 * exp(-t * 90.0)
+		if t > 0.065:
+			var dt: float = t - 0.065
+			s += (sin(TAU * 2480.0 * dt) * 0.35 + rng.randf_range(-0.25, 0.25)) * exp(-dt * 110.0)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_case_drop() -> AudioStreamWAV:
+	# Clean modern reveal chime (Blue / Purple / Pink skin)
+	var dur: float = 0.55
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [523.25, 659.25, 783.99]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		for k in range(notes.size()):
+			var st: float = float(k) * 0.055
+			if t >= st:
+				var dt: float = t - st
+				s += (sin(TAU * notes[k] * dt) * 0.30 + sin(TAU * notes[k] * 2.0 * dt) * 0.10) * exp(-dt * 6.5)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_case_gold() -> AudioStreamWAV:
+	# Epic golden knife / covert reveal fanfare!
+	var dur: float = 1.15
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * 130.81 * t) * 0.25 * exp(-t * 2.4)
+		for k in range(notes.size()):
+			var st: float = float(k) * 0.068
+			if t >= st:
+				var dt: float = t - st
+				var shimmer: float = 1.0 + 0.08 * sin(TAU * 9.0 * dt)
+				s += (sin(TAU * notes[k] * dt) * 0.22 + sin(TAU * notes[k] * 2.0 * dt) * 0.08) * exp(-dt * 3.8) * shimmer
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_phone_pop() -> AudioStreamWAV:
+	var dur: float = 0.065
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var freq: float = lerpf(580.0, 960.0, t / dur)
+		buf[i] = clampf(sin(TAU * freq * t) * sin(PI * t / dur) * 0.42, -1.0, 1.0)
 	return _make_wav(buf)

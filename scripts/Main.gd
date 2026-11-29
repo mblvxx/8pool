@@ -49,6 +49,22 @@ var _camera_mode: int = PoolConstants.CameraMode.WALK_3D
 var _cue_chalk: float = 1.0
 var _chalk_dust_timer: float = 0.0
 
+# 3D Vape & Volumetric Vapor Cloud state
+var _vape_puffs: Array[Dictionary] = []
+var _vape_cloud_burst_left: int = 0
+var _vape_cloud_burst_timer: float = 0.0
+var _vape_orbit_exhale_timer: float = 0.0
+var _vape_cd: float = 0.0
+var _vape_puff_count: int = 0
+var _vape_flavor_idx: int = 0
+var _vape_puff_mesh: SphereMesh
+const VAPE_FLAVORS := [
+	{"name": "Мята-Лёд", "color": Color(0.24, 0.92, 1.0), "cloud": Color(0.90, 0.97, 1.0)},
+	{"name": "Манго-Маракуйя", "color": Color(1.0, 0.68, 0.16), "cloud": Color(1.0, 0.96, 0.90)},
+	{"name": "Черника-Арбуз", "color": Color(0.76, 0.34, 1.0), "cloud": Color(0.96, 0.92, 1.0)},
+	{"name": "Зелёное Яблоко", "color": Color(0.28, 0.96, 0.48), "cloud": Color(0.92, 1.0, 0.94)},
+]
+
 # Chinese Tiger & Permanent Upgrades + Chaos state
 var _player_upgrades: Array[Dictionary] = [{}, {}]
 var _chi_double_charges: Array[int] = [0, 0]
@@ -339,6 +355,9 @@ func _connect_hud_signals() -> void:
 	_hud.mute_toggled.connect(func(m: bool): _sound.muted = m)
 	_hud.spin_changed.connect(func(v: Vector2): _english_xy = v)
 	_hud.chalk_requested.connect(_trigger_chalk_cue)
+	_hud.vape_requested.connect(_trigger_vape)
+	_hud.ui_sound_requested.connect(func(ev: String, intensity: float): _sound.play_event(ev, intensity))
+	_hud.phone_state_changed.connect(func(_open: bool): _update_mouse_capture())
 	_hud.decision_chosen.connect(_on_decision_chosen)
 	_hud.lan_lobby_opened.connect(_on_lan_lobby_opened)
 	_hud.lan_lobby_closed.connect(_on_lan_lobby_closed)
@@ -470,6 +489,7 @@ func _on_return_to_menu() -> void:
 	_brawl_mode = false
 	_tiger_mode = false
 	_hud.set_lan_mode(false)
+	_hud.set_phone_open(false)
 	_hud.set_power_gauge_visible(false)
 	_hud.update_upgrades_summary(_get_p1_name(), _get_p2_name(), {}, {}, 0, false)
 	_tiger.visible = false
@@ -875,10 +895,24 @@ func _process(delta: float) -> void:
 
 	_update_camera(delta)
 
-	# Update dust puffs & 3D shockwaves
+	# Update dust puffs, vape smoke clouds & 3D shockwaves
 	_update_dust_puffs(delta)
+	_update_vape_puffs(delta)
 	_update_shockwaves(delta)
 	_update_table_tilt_visuals(delta)
+
+	if _vape_cd > 0.0:
+		_vape_cd = maxf(0.0, _vape_cd - delta)
+	if _vape_orbit_exhale_timer > 0.0:
+		_vape_orbit_exhale_timer -= delta
+		if _vape_orbit_exhale_timer <= 0.0:
+			_start_vape_exhale()
+	if _vape_cloud_burst_left > 0:
+		_vape_cloud_burst_timer -= delta
+		if _vape_cloud_burst_timer <= 0.0:
+			_vape_cloud_burst_timer = 0.036
+			_vape_cloud_burst_left -= 1
+			_spawn_vape_smoke_puff()
 
 	if _phase == PoolConstants.GamePhase.MENU:
 		_hud.set_power_gauge_visible(false)
@@ -892,7 +926,13 @@ func _process(delta: float) -> void:
 		or (_phase == PoolConstants.GamePhase.WAITING_OPPONENT and _remote_in_stance)
 		or (_phase == PoolConstants.GamePhase.AI_THINKING and _ai_stage == 3)
 	)
-	_hud.set_power_gauge_visible(show_gauge)
+	_hud.set_power_gauge_visible(show_gauge and not _hud.is_phone_open())
+
+	# First-person 3D vape pod view & volumetric exhale trigger
+	if _fp_hands.is_vaping() and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+		_fp_hands.update_vape_view(_camera.global_transform)
+		if _fp_hands.consume_vape_exhale_ready():
+			_start_vape_exhale()
 
 	# First-person cue chalking view & blue powder puffs
 	if _fp_hands.is_chalking() and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
@@ -913,8 +953,8 @@ func _process(delta: float) -> void:
 		_update_brawl_projectiles(delta)
 		if not _lan_mode:
 			_update_ai_brawl_harassment(delta)
-		# Show carried melee cue & hands whenever standing in WALK_3D (except during ball placement or chalking)
-		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL and not _fp_hands.is_chalking():
+		# Show carried melee cue & hands whenever standing in WALK_3D (except during ball placement, chalking or vaping)
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL and not _fp_hands.is_chalking() and not _fp_hands.is_vaping():
 			_fp_hands.update_brawl_view(_camera.global_transform, _is_walking_this_frame, _player_blocking, _is_sprinting_this_frame)
 		else:
 			_player_blocking = false
@@ -1075,13 +1115,14 @@ func _process_spin_keys(delta: float) -> void:
 	if _hud.is_any_modal_open():
 		return
 	var s_in := Vector2.ZERO
-	if Input.is_key_pressed(KEY_UP):
+	# Note: Arrow Up [↑] opens the CS:GO Smartphone! Use I/J/K/L or Shift+Arrows (or mouse SpinWidget) for spin.
+	if Input.is_key_pressed(KEY_I) or (Input.is_key_pressed(KEY_SHIFT) and Input.is_key_pressed(KEY_UP)):
 		s_in.y += 1.0
-	if Input.is_key_pressed(KEY_DOWN):
+	if Input.is_key_pressed(KEY_K) or Input.is_key_pressed(KEY_DOWN):
 		s_in.y -= 1.0
-	if Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(KEY_L) or Input.is_key_pressed(KEY_RIGHT):
 		s_in.x += 1.0
-	if Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_LEFT):
 		s_in.x -= 1.0
 	if s_in.length_squared() > 0.0:
 		var nv := _english_xy + s_in.normalized() * delta * 1.15
@@ -1172,6 +1213,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_UP and not Input.is_key_pressed(KEY_SHIFT):
+				if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
+					_hud.toggle_phone()
+					_update_mouse_capture()
+					return
 			if ke.keycode == KEY_H and not _hud.is_lan_lobby_open():
 				_hud.toggle_rules()
 				_update_mouse_capture()
@@ -1183,7 +1229,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _hud.is_any_modal_open():
 				if ke.keycode == KEY_ESCAPE:
-					if _hud.is_rules_open():
+					if _hud.is_phone_open():
+						_hud.set_phone_open(false)
+					elif _hud.is_rules_open():
 						_hud.toggle_rules()
 					elif _hud.is_upgrades_open():
 						_hud.toggle_upgrades()
@@ -1240,7 +1288,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not _charging_drag and not _charging_space:
 					_trigger_chalk_cue()
 				return
-			if ke.keycode == KEY_V and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if ke.keycode == KEY_V and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+				if not _charging_drag and not _charging_space:
+					_trigger_vape()
+					# In Tiger mode, blowing sweet vapor right next to the Tiger also makes him purr!
+					if _tiger_mode and _walk_pos.distance_to(_tiger.world_pos) <= 2.65:
+						_try_pet_tiger()
+				return
+			if ke.keycode == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				_try_pet_tiger()
 				return
 			if ke.keycode == KEY_E and _phase == PoolConstants.GamePhase.AIMING and _camera_mode == PoolConstants.CameraMode.WALK_3D:
@@ -1624,6 +1679,13 @@ func _on_shot_settled() -> void:
 		_refresh_upgrades_hud()
 
 	var status: String = outcome["status"]
+	# Award CS:GO Case Phone cash for potting balls / winning racks!
+	if _physics.shot_pocketed.size() > 0 and _shot_shooter_idx == _get_local_player_idx():
+		var earned: float = float(_physics.shot_pocketed.size()) * 15.0
+		_hud.add_phone_balance(earned)
+	if status == "win" and int(outcome["winner"]) == _get_local_player_idx():
+		_hud.add_phone_balance(150.0)
+
 	if _is_lan_host():
 		_net.send_turn_outcome(
 			_build_full_snapshot(),
@@ -2896,6 +2958,105 @@ func _consume_local_chalk(english: Vector2) -> void:
 	_hud.update_chalk(_cue_chalk)
 	if _cue_chalk < 0.25:
 		_hud.show_toast("МЕЛ ПОЧТИ СТЁРСЯ!", "Нажмите [X], чтобы натереть кий мелком перед ударом с винтом.", true, 2.4)
+
+# ==============================================================================
+# 3D VAPE POD & VOLUMETRIC VAPOR CLOUDS (Button [V])
+# ==============================================================================
+
+func _trigger_vape() -> void:
+	if _vape_cd > 0.0 or _fp_hands.is_vaping() or _fp_hands.is_chalking():
+		return
+	_vape_cd = 1.65
+	_vape_puff_count += 1
+	if _vape_puff_count > 1 and _vape_puff_count % 3 == 1:
+		_vape_flavor_idx = (_vape_flavor_idx + 1) % VAPE_FLAVORS.size()
+	var flv: Dictionary = VAPE_FLAVORS[_vape_flavor_idx]
+	var led_col: Color = flv["color"]
+	_sound.play_event("vape_inhale", 0.90)
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+		_fp_hands.trigger_vape_animation(led_col)
+	else:
+		_vape_orbit_exhale_timer = 0.52
+	_hud.show_toast("ЗАТЯЖКА ВЕЙПОМ #%d" % _vape_puff_count, "Вкус: %s  •  Нажми [↑], чтобы покрутить кейсы CS:GO!" % str(flv["name"]), false, 1.9)
+
+func _start_vape_exhale() -> void:
+	_sound.play_event("vape_exhale", 0.95)
+	_vape_cloud_burst_left = 18
+	_vape_cloud_burst_timer = 0.0
+
+func _spawn_vape_smoke_puff() -> void:
+	if _vape_puff_mesh == null:
+		_vape_puff_mesh = SphereMesh.new()
+		_vape_puff_mesh.radius = 0.055
+		_vape_puff_mesh.height = 0.11
+		_vape_puff_mesh.radial_segments = 14
+		_vape_puff_mesh.rings = 10
+
+	var flv: Dictionary = VAPE_FLAVORS[_vape_flavor_idx]
+	var ccol: Color = flv["cloud"]
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(ccol.r, ccol.g, ccol.b, randf_range(0.38, 0.56))
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	var puff := MeshInstance3D.new()
+	puff.mesh = _vape_puff_mesh
+	puff.material_override = mat
+	puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var fwd := -_camera.global_transform.basis.z.normalized()
+	var right := _camera.global_transform.basis.x.normalized()
+	var up := _camera.global_transform.basis.y.normalized()
+	var start_pos: Vector3
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		start_pos = _camera.global_position + fwd * 0.24 - up * 0.07 + right * randf_range(-0.04, 0.04)
+	else:
+		var me_m := _p1_model if _get_local_player_idx() == 0 else _p2_model
+		start_pos = Vector3(me_m.world_pos.x, 0.78, me_m.world_pos.y) + fwd * 0.20
+
+	puff.position = start_pos
+	var init_s: float = randf_range(0.75, 1.25)
+	puff.scale = Vector3.ONE * init_s
+	add_child(puff)
+
+	var vel := fwd * randf_range(1.15, 2.05) + right * randf_range(-0.32, 0.32) + Vector3(0.0, randf_range(0.10, 0.34), 0.0)
+	var max_life: float = randf_range(1.75, 2.65)
+	_vape_puffs.append({
+		"node": puff,
+		"mat": mat,
+		"vel": vel,
+		"life": max_life,
+		"max_life": max_life,
+		"base_alpha": mat.albedo_color.a,
+		"grow": randf_range(1.9, 3.1),
+		"curl": randf_range(-0.45, 0.45),
+	})
+
+func _update_vape_puffs(delta: float) -> void:
+	for i in range(_vape_puffs.size() - 1, -1, -1):
+		var vp: Dictionary = _vape_puffs[i]
+		var n: MeshInstance3D = vp["node"]
+		var mat: StandardMaterial3D = vp["mat"]
+		var life: float = float(vp["life"]) - delta
+		vp["life"] = life
+		if life <= 0.0 or not is_instance_valid(n):
+			if is_instance_valid(n):
+				n.queue_free()
+			_vape_puffs.remove_at(i)
+			continue
+		var vel: Vector3 = vp["vel"]
+		vel.x *= exp(-delta * 1.45)
+		vel.z *= exp(-delta * 1.45)
+		vel.y = lerpf(vel.y, 0.24, clampf(delta * 1.6, 0.0, 1.0))
+		vel.x += sin(life * 2.8) * float(vp["curl"]) * delta
+		vp["vel"] = vel
+		n.position += vel * delta
+		n.scale += Vector3.ONE * float(vp["grow"]) * delta
+		var frac: float = clampf(life / float(vp["max_life"]), 0.0, 1.0)
+		var col := mat.albedo_color
+		col.a = float(vp["base_alpha"]) * pow(frac, 1.25)
+		mat.albedo_color = col
 
 # ==============================================================================
 # CHINESE BILLIARDS WITH TIGER, PERMANENT UPGRADES & CHAOS ACTION!

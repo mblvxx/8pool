@@ -18,6 +18,9 @@ signal felt_cycle_requested()
 signal mute_toggled(muted: bool)
 signal spin_changed(spin_xy: Vector2)
 signal chalk_requested()
+signal vape_requested()
+signal ui_sound_requested(event_type: String, intensity: float)
+signal phone_state_changed(is_open: bool)
 signal decision_chosen(choice: String)
 signal power_bar_shoot(power_01: float)
 signal lan_lobby_opened(felt_theme: int)
@@ -139,6 +142,7 @@ var _decision_choice_b: String = "rebreak"
 var _gameover_overlay: ColorRect
 var _gameover_title: Label
 var _gameover_desc: Label
+var _phone_overlay: CSPhoneOverlay
 
 # LAN Lobby UI refs
 var _lan_name_edit: LineEdit
@@ -172,6 +176,7 @@ func _ready() -> void:
 	layer = 10
 	_init_fonts()
 	_build_hud()
+	_build_phone_overlay()
 	_build_start_menu()
 	_build_lan_lobby_modal()
 	_build_pause_modal()
@@ -732,6 +737,22 @@ func _build_hud() -> void:
 	_upgrades_btn.visible = false
 	br_h.add_child(_upgrades_btn)
 
+	var vape_btn := Button.new()
+	vape_btn.text = "Вейп [V]"
+	vape_btn.tooltip_text = "Сделать затяжку вейпом [V]"
+	vape_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(vape_btn, Color(0.08, 0.18, 0.26, 0.90), COL_CYAN, 7, 9, 5)
+	vape_btn.pressed.connect(func(): vape_requested.emit())
+	br_h.add_child(vape_btn)
+
+	var phone_btn := Button.new()
+	phone_btn.text = "Кейсы [↑]"
+	phone_btn.tooltip_text = "Достать телефон с кейсами CS:GO [Стрелка вверх]"
+	phone_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(phone_btn, Color(0.28, 0.18, 0.05, 0.92), COL_GOLD, 7, 9, 5)
+	phone_btn.pressed.connect(func(): toggle_phone())
+	br_h.add_child(phone_btn)
+
 	_cam_btn = Button.new()
 	_cam_btn.text = "Ходьба 3D [C]"
 	_cam_btn.add_theme_font_size_override("font_size", 11)
@@ -944,7 +965,7 @@ func _build_start_menu() -> void:
 
 	# Subtle bottom-right live 3D watermark caption on Main Menu
 	var wm := Label.new()
-	wm.text = "WASD + Shift спринт • Пробел прыжок • X мел • Esc пауза"
+	wm.text = "WASD + Shift спринт • Пробел прыжок • X мел • V вейп • ↑ телефон (кейсы CS:GO)"
 	wm.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	wm.offset_right = -24
 	wm.offset_bottom = -18
@@ -1402,8 +1423,10 @@ func _build_rules_modal() -> void:
 [b][color=#f4d35e]2. Управление (3D от первого лица)[/color][/b]
 • [b]W / A / S / D[/b] + [b]Мышь[/b] — ходьба вокруг стола. [b]Shift[/b] — [b]Спринт[/b]! [b]Пробел[/b] — [b]Прыжок[/b]!
 • [b]X[/b] (или кнопка «МЕЛ») — [b]натереть кий мелком[/b]! На сухом кие при сильном винте возможен кикс.
+• [b]V[/b] — [b]затянуться вейпом[/b] (выпускает густое 3D-облако пара со сменой вкусов)!
+• [b]Стрелка вверх (↑)[/b] — [b]достать смартфон и крутить кейсы CS:GO[/b] (рулетка, ножи ★, StatTrak™ и инвентарь; за забитые шары дают +$15)!
 • [b]E[/b] или [b]ЛКМ[/b] — встать в стойку удара. В стойке: [b]Shift[/b] — микро-прицел, [b]Зажать ЛКМ назад / Пробел[/b] — удар, [b]ПКМ[/b] — встать.
-• [b]Стрелки[/b] (или шар винта слева внизу) — накат / оттяжка / боковой винт. [b]C[/b] — камера. [b]Tab[/b] — курсор. [b]Esc[/b] — пауза и выход.
+• [b]I / J / K / L[/b] (или шар винта слева внизу) — накат / оттяжка / боковой винт. [b]C[/b] — камера. [b]Tab[/b] — курсор. [b]Esc[/b] — пауза и выход.
 
 [b][color=#ff7b54]3. Режим «Драка киями» (ИИ и LAN PvP)[/color][/b]
 • [b]F[/b] — удар кием, [b]T[/b] — взять/бросить шар, [b]G[/b] — бросить мелок, [b]ПКМ[/b] — блок и отражение летящих шаров!
@@ -1785,8 +1808,33 @@ func close_gameover_modal() -> void:
 	if _gameover_overlay:
 		_gameover_overlay.visible = false
 
+func _build_phone_overlay() -> void:
+	_phone_overlay = CSPhoneOverlay.new()
+	_phone_overlay.sound_requested.connect(func(ev: String, intensity: float): ui_sound_requested.emit(ev, intensity))
+	_phone_overlay.phone_toggled.connect(func(open: bool): phone_state_changed.emit(open))
+	_phone_overlay.rare_drop_unboxed.connect(func(item_name: String, rarity_label: String, price: float, is_gold: bool):
+		var hdr: String = "★ ВЫПАЛ ЗОЛОТОЙ ДРОП В CS:GO!" if is_gold else "ТАЙНЫЙ СКИН В CS:GO!"
+		show_toast(hdr, "%s (%s) — $%.2f!" % [item_name, rarity_label, price], false, 4.2)
+	)
+	add_child(_phone_overlay)
+
+func toggle_phone() -> void:
+	if _phone_overlay:
+		_phone_overlay.toggle_phone()
+
+func set_phone_open(open: bool) -> void:
+	if _phone_overlay:
+		_phone_overlay.set_phone_open(open)
+
+func is_phone_open() -> bool:
+	return _phone_overlay != null and _phone_overlay.is_phone_open()
+
+func add_phone_balance(amount: float) -> void:
+	if _phone_overlay:
+		_phone_overlay.add_balance(amount)
+
 func is_any_modal_open() -> bool:
-	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible
+	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible or is_phone_open()
 
 func show_toast(title: String, subtitle: String, is_foul: bool = false, duration: float = 3.0) -> void:
 	_toast_title.text = title

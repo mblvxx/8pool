@@ -17,6 +17,10 @@ var _brawl_held_ball: MeshInstance3D
 var _chalk_root: Node3D
 var _chalk_cue_pivot: Node3D
 var _chalk_hand_pivot: Node3D
+var _vape_root: Node3D
+var _vape_pivot: Node3D
+var _vape_led_mat: StandardMaterial3D
+var _vape_juice_mat: StandardMaterial3D
 
 var _striking: bool = false
 var _strike_t: float = 0.0
@@ -29,6 +33,8 @@ var _brawl_block_blend: float = 0.0
 var _brawl_bob: float = 0.0
 var _brawl_throw_t: float = 0.0
 var _chalk_anim_t: float = 0.0
+var _vape_anim_t: float = 0.0
+var _vape_exhale_emitted: bool = false
 
 func _ready() -> void:
 	_build_hands()
@@ -322,6 +328,70 @@ func _build_hands() -> void:
 	_add_mesh(_chalk_hand_pivot, forearm_mesh, Vector3(-0.10, -0.06, 0.13), mat_skin, Vector3(-68, -28, 0))
 	_add_mesh(_chalk_hand_pivot, cuff_mesh, Vector3(-0.16, -0.12, 0.22), mat_cuff, Vector3(68, -28, 0))
 
+	# ==========================================================
+	# 6. FIRST-PERSON 3D VAPE POD / MOD RIG (Button [V]!)
+	# ==========================================================
+	_vape_root = Node3D.new()
+	_vape_root.visible = false
+	add_child(_vape_root)
+
+	_vape_pivot = Node3D.new()
+	_vape_pivot.position = Vector3(0.18, -0.26, -0.34)
+	_vape_root.add_child(_vape_pivot)
+
+	var mat_vape_body := _make_mat(Color(0.10, 0.12, 0.16), 0.22, 0.85)
+	mat_vape_body.clearcoat_enabled = true
+	var mat_vape_chrome := _make_mat(Color(0.76, 0.80, 0.86), 0.14, 0.94)
+	var mat_vape_tip := _make_mat(Color(0.05, 0.05, 0.07), 0.30, 0.12)
+
+	_vape_juice_mat = StandardMaterial3D.new()
+	_vape_juice_mat.albedo_color = Color(0.20, 0.86, 0.96, 0.72)
+	_vape_juice_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_vape_juice_mat.roughness = 0.08
+	_vape_juice_mat.emission_enabled = true
+	_vape_juice_mat.emission = Color(0.18, 0.76, 0.95)
+	_vape_juice_mat.emission_energy_multiplier = 0.65
+
+	_vape_led_mat = StandardMaterial3D.new()
+	_vape_led_mat.albedo_color = Color(0.22, 0.92, 1.0)
+	_vape_led_mat.emission_enabled = true
+	_vape_led_mat.emission = Color(0.22, 0.92, 1.0)
+	_vape_led_mat.emission_energy_multiplier = 2.8
+
+	# Sleek metallic vape mod body
+	var v_body := BoxMesh.new()
+	v_body.size = Vector3(0.026, 0.095, 0.016)
+	_add_mesh(_vape_pivot, v_body, Vector3(0.0, 0.0, 0.0), mat_vape_body)
+
+	# Chrome accent collar
+	var v_collar := BoxMesh.new()
+	v_collar.size = Vector3(0.028, 0.008, 0.018)
+	_add_mesh(_vape_pivot, v_collar, Vector3(0.0, 0.049, 0.0), mat_vape_chrome)
+
+	# Translucent illuminated e-liquid cartridge tank
+	var v_tank := BoxMesh.new()
+	v_tank.size = Vector3(0.023, 0.026, 0.014)
+	_add_mesh(_vape_pivot, v_tank, Vector3(0.0, 0.064, 0.0), _vape_juice_mat)
+
+	# Ergonomic tapered mouthpiece drip-tip
+	_add_cyl(_vape_pivot, Vector3(0.0, 0.088, 0.0), 0.0055, 0.0082, 0.024, mat_vape_tip)
+
+	# Glowing OLED / RGB status strip on front facing player
+	var v_led := BoxMesh.new()
+	v_led.size = Vector3(0.008, 0.028, 0.002)
+	_add_mesh(_vape_pivot, v_led, Vector3(0.0, 0.012, 0.0086), _vape_led_mat)
+
+	# Metallic fire button
+	_add_cyl(_vape_pivot, Vector3(0.0, 0.034, 0.0088), 0.0036, 0.0036, 0.003, mat_vape_chrome, Vector3(90, 0, 0))
+
+	# Sculpted right hand gripping the vape mod!
+	_add_mesh(_vape_pivot, grip_palm, Vector3(0.022, -0.016, 0.006), mat_skin, Vector3(0, 90, 0))
+	for fi in range(4):
+		_add_articulated_finger(_vape_pivot, Vector3(0.018, -0.036 + float(fi) * 0.015, 0.010), Vector3(0, 28, 0), 0.024, 0.020, 0.0082, 74.0, mat_skin, mat_nail)
+	_add_articulated_finger(_vape_pivot, Vector3(0.014, 0.016, 0.014), Vector3(-8.0, 12.0, -18.0), 0.024, 0.020, 0.0094, 24.0, mat_skin_warm, mat_nail)
+	_add_mesh(_vape_pivot, forearm_mesh, Vector3(0.065, -0.145, 0.090), mat_skin, Vector3(28, 0, -22))
+	_add_mesh(_vape_pivot, cuff_mesh, Vector3(0.115, -0.255, 0.165), mat_cuff, Vector3(28, 0, -22))
+
 func _add_cyl(parent: Node3D, pos: Vector3, rt: float, rb: float, h: float, mat: Material, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
@@ -381,12 +451,13 @@ func update_ball_in_hand(cue_ball_pos: Vector2, viewer_pos: Vector2) -> void:
 	_place_hand.rotation.y = yaw
 
 func update_brawl_view(cam_xform: Transform3D, is_moving: bool, is_blocking: bool, is_sprinting: bool = false) -> void:
-	if _striking or _chalk_anim_t > 0.0:
+	if _striking or _chalk_anim_t > 0.0 or _vape_anim_t > 0.0:
 		return
 	visible = true
 	_aim_root.visible = false
 	_place_hand.visible = false
 	_chalk_root.visible = false
+	_vape_root.visible = false
 	_brawl_root.visible = true
 	_brawl_blocking = is_blocking
 	_brawl_root.global_transform = cam_xform
@@ -406,8 +477,40 @@ func update_chalk_view(cam_xform: Transform3D) -> void:
 	_aim_root.visible = false
 	_place_hand.visible = false
 	_brawl_root.visible = false
+	_vape_root.visible = false
 	_chalk_root.visible = true
 	_chalk_root.global_transform = cam_xform
+
+func trigger_vape_animation(led_color: Color = Color(0.22, 0.92, 1.0)) -> void:
+	_vape_anim_t = 1.45
+	_vape_exhale_emitted = false
+	if _vape_led_mat:
+		_vape_led_mat.albedo_color = led_color
+		_vape_led_mat.emission = led_color
+	if _vape_juice_mat:
+		_vape_juice_mat.albedo_color = Color(led_color.r, led_color.g, led_color.b, 0.72)
+		_vape_juice_mat.emission = led_color
+
+func is_vaping() -> bool:
+	return _vape_anim_t > 0.0
+
+func consume_vape_exhale_ready() -> bool:
+	# Returns true once right when inhale finishes and player exhales cloud!
+	if _vape_anim_t > 0.0 and _vape_anim_t <= 0.65 and not _vape_exhale_emitted:
+		_vape_exhale_emitted = true
+		return true
+	return false
+
+func update_vape_view(cam_xform: Transform3D) -> void:
+	if _vape_anim_t <= 0.0:
+		return
+	visible = true
+	_aim_root.visible = false
+	_place_hand.visible = false
+	_brawl_root.visible = false
+	_chalk_root.visible = false
+	_vape_root.visible = true
+	_vape_root.global_transform = cam_xform
 
 func get_chalk_tip_world_pos() -> Vector3:
 	if _chalk_cue_pivot and _chalk_root.visible:
@@ -430,10 +533,11 @@ func trigger_brawl_throw() -> void:
 	_brawl_throw_t = 0.28
 
 func hide_all() -> void:
-	if not _striking and _chalk_anim_t <= 0.0:
+	if not _striking and _chalk_anim_t <= 0.0 and _vape_anim_t <= 0.0:
 		visible = false
 		_brawl_root.visible = false
 		_chalk_root.visible = false
+		_vape_root.visible = false
 
 func trigger_strike_animation(power_01: float) -> void:
 	_striking = true
@@ -454,7 +558,36 @@ func _process(delta: float) -> void:
 		_chalk_hand_pivot.rotation = Vector3(0.08, twist, -0.12 + rub_x * 4.0)
 		if _chalk_anim_t <= 0.0:
 			_chalk_root.visible = false
-			if not _striking and not _brawl_root.visible and not _aim_root.visible and not _place_hand.visible:
+			if not _striking and not _brawl_root.visible and not _aim_root.visible and not _place_hand.visible and not _vape_root.visible:
+				visible = false
+
+	if _vape_anim_t > 0.0:
+		_vape_anim_t = maxf(0.0, _vape_anim_t - delta)
+		var p: float = 1.0 - (_vape_anim_t / 1.45)
+		var raise: float = 0.0
+		var inhaling: bool = false
+		if p < 0.24:
+			# Smooth lift to mouth
+			raise = ease(p / 0.24, -2.0)
+		elif p < 0.56:
+			# Holding at mouth taking a deep drag!
+			raise = 1.0
+			inhaling = true
+		else:
+			# Lowering smoothly while exhaling huge cloud
+			raise = 1.0 - ease((p - 0.56) / 0.44, 1.8)
+		var jitter_x: float = sin(p * 34.0) * 0.002 if inhaling else 0.0
+		var pos_down := Vector3(0.22, -0.34, -0.34)
+		var pos_up := Vector3(0.03 + jitter_x, -0.105, -0.22)
+		_vape_pivot.position = pos_down.lerp(pos_up, raise)
+		var rot_down := Vector3(-12.0, -18.0, 14.0)
+		var rot_up := Vector3(16.0, -12.0, 22.0)
+		_vape_pivot.rotation_degrees = rot_down.lerp(rot_up, raise)
+		if _vape_led_mat:
+			_vape_led_mat.emission_energy_multiplier = 5.5 if inhaling else 1.4
+		if _vape_anim_t <= 0.0:
+			_vape_root.visible = false
+			if not _striking and not _brawl_root.visible and not _aim_root.visible and not _place_hand.visible and not _chalk_root.visible:
 				visible = false
 
 	if _brawl_root.visible:
