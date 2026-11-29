@@ -595,6 +595,8 @@ func _enter_turn_phase() -> void:
 	_charging_drag = false
 	_charging_space = false
 	_shot_power = 0.0
+	if _ensure_table_playable_invariant():
+		return
 	_hud.update_power(0.0, _get_player_power_mult(_rules.current_player))
 	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
 
@@ -857,6 +859,9 @@ func _physics_process(delta: float) -> void:
 			_physics.step(delta)
 			_check_tiger_orb_pickups()
 			_drain_audio_events()
+			_handle_tiger_chaos_pockets()
+			if _phase == PoolConstants.GamePhase.GAME_OVER:
+				return
 			_sync_ball_visuals()
 			if _is_lan_host():
 				_net_sim_sync_accum += delta
@@ -3185,6 +3190,172 @@ func _reset_table_chaos_state() -> void:
 		_table.position = Vector3.ZERO
 		_table.rotation = Vector3.ZERO
 
+func _handle_tiger_chaos_pockets() -> void:
+	if _physics.shot_pocketed.is_empty():
+		return
+	var events := _physics.shot_pocketed.duplicate()
+	_physics.shot_pocketed.clear()
+
+	var cur: int = _rules.current_player
+	var opp: int = 1 - cur
+	var cur_name: String = _get_p1_name() if cur == 0 else _get_p2_name()
+	var any_object_pocketed: bool = false
+	var any_respot: bool = false
+	var pocketed_ids: Array[int] = []
+	var eight_dropped: bool = false
+
+	for ev in events:
+		var bid: int = int(ev["ball_id"])
+		if bid == 0:
+			# Cue ball knocked in by Tiger tilt -> immediately respot cleanly so player never soft-locks!
+			var cue := _physics.balls[0]
+			cue.pocketed = false
+			cue.dropping = false
+			cue.pocket_id = -1
+			cue.height = 0.0
+			cue.reset_motion()
+			cue.pos = _physics.find_respot_position(0)
+			any_respot = true
+			if _in_shot_stance:
+				_exit_shot_stance()
+			_cancel_charge()
+			_spawn_shockwave(cue.pos, Color(0.55, 0.92, 1.0), 0.36)
+			_hud.show_toast("ТИГР УРОНИЛ БИТОК!", "Биток возвращён на стол без фола!", false, 2.3)
+		elif bid == 8:
+			eight_dropped = true
+		else:
+			any_object_pocketed = true
+			pocketed_ids.append(bid)
+			# Assign open table group cleanly when Tiger pockets an object ball!
+			if _rules.is_table_open() and not _rules.is_break_shot:
+				var grp: int = PoolConstants.get_ball_group(bid)
+				if grp != PoolConstants.BallGroup.NONE:
+					_rules.player_groups[cur] = grp
+					_rules.player_groups[opp] = PoolConstants.BallGroup.STRIPES if grp == PoolConstants.BallGroup.SOLIDS else PoolConstants.BallGroup.SOLIDS
+			if cur == _get_local_player_idx():
+				_hud.add_phone_balance(15.0)
+			if _tiger_orbs.size() < 4:
+				_spawn_tiger_orb()
+
+	if any_object_pocketed:
+		var nums_arr: PackedStringArray = PackedStringArray()
+		for pid_val in pocketed_ids:
+			nums_arr.append("#" + str(pid_val))
+		_hud.show_toast("ТИГР ЗАБИЛ ШАРЫ: %s!" % ", ".join(nums_arr), "Шары засчитаны в счёт партии!", false, 2.4)
+
+	if eight_dropped:
+		var cur_on_eight: bool = _rules.is_player_on_eight(_physics, cur)
+		var opp_on_eight: bool = _rules.is_player_on_eight(_physics, opp)
+		var any_obj_left: bool = false
+		for id in range(1, 16):
+			if id == 8:
+				continue
+			if not _physics.balls[id].pocketed and not _physics.balls[id].dropping:
+				any_obj_left = true
+				break
+
+		if cur_on_eight or not any_obj_left:
+			_finish_rack_from_tiger_chaos(cur, "ТИГР ЗАБИЛ 8-КУ! ПОБЕДА — %s!" % cur_name, "Хаос Императорского Тигра принёс победу в партии!")
+			return
+		elif opp_on_eight:
+			var opp_name: String = _get_p1_name() if opp == 0 else _get_p2_name()
+			_finish_rack_from_tiger_chaos(opp, "ТИГР ЗАБИЛ 8-КУ! ПОБЕДА — %s!" % opp_name, "У %s не оставалось своих шаров — партия завершена!" % opp_name)
+			return
+		else:
+			# Early 8-ball drop from Tiger tilt -> respot 8-ball immediately so the game can ALWAYS finish!
+			var b8 := _physics.balls[8]
+			b8.pocketed = false
+			b8.dropping = false
+			b8.pocket_id = -1
+			b8.height = 0.0
+			b8.reset_motion()
+			b8.pos = _physics.find_respot_position(8)
+			any_respot = true
+			_spawn_shockwave(b8.pos, Color(1.0, 0.80, 0.22), 0.42)
+			_hud.show_toast("ТИГР УРОНИЛ 8-КУ РАНО!", "Чёрная 8-ка возвращена на стол — игра продолжается!", false, 2.6)
+
+	if any_object_pocketed or any_respot:
+		_sync_ball_visuals()
+		_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+		if _phase == PoolConstants.GamePhase.AIMING:
+			_refresh_aim_status_and_pockets()
+		if _is_lan_host():
+			_net.send_rack_sync(_build_full_snapshot())
+
+func _finish_rack_from_tiger_chaos(winner_idx: int, title: String, sub: String) -> void:
+	_rules.player_wins[winner_idx] += 1
+	_reset_table_chaos_state()
+	_sync_ball_visuals()
+	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+	_refresh_upgrades_hud()
+
+	_phase = PoolConstants.GamePhase.GAME_OVER
+	_in_shot_stance = false
+	_cancel_charge()
+	_cue_stick.visible = false
+	_aim_guide.visible = false
+	_fp_hands.hide_all()
+	_hud.set_action_prompt("")
+	_sound.play_event("win", 1.0)
+	if winner_idx == 0:
+		_p1_model.trigger_celebrate()
+	else:
+		_p2_model.trigger_celebrate()
+	if winner_idx == _get_local_player_idx():
+		_hud.add_phone_balance(150.0)
+	if _is_lan_host():
+		_net.send_turn_outcome(_build_full_snapshot(), title, sub, false, "win", winner_idx)
+	_hud.show_gameover(title, sub)
+	_update_character_visibility()
+	_update_mouse_capture()
+
+func _ensure_table_playable_invariant() -> bool:
+	# Safety net: guarantees cue ball & 8-ball can NEVER disappear and soft-lock a match!
+	if _phase == PoolConstants.GamePhase.MENU or _phase == PoolConstants.GamePhase.GAME_OVER or _is_lan_client():
+		return false
+
+	# Ensure cue ball exists if not ball-in-hand
+	var cue := _physics.balls[0]
+	if (cue.pocketed or cue.dropping) and not _rules.ball_in_hand:
+		cue.pocketed = false
+		cue.dropping = false
+		cue.pocket_id = -1
+		cue.height = 0.0
+		cue.reset_motion()
+		cue.pos = _physics.find_respot_position(0)
+		_sync_ball_visuals()
+
+	# Ensure 8-ball either finishes the rack cleanly or is respotted!
+	var b8 := _physics.balls[8]
+	if b8.pocketed or b8.dropping:
+		var cur: int = _rules.current_player
+		var opp: int = 1 - cur
+		var any_obj_left: bool = false
+		for id in range(1, 16):
+			if id == 8:
+				continue
+			if not _physics.balls[id].pocketed and not _physics.balls[id].dropping:
+				any_obj_left = true
+				break
+		if _rules.is_player_on_eight(_physics, cur) or not any_obj_left:
+			var cur_name: String = _get_p1_name() if cur == 0 else _get_p2_name()
+			_finish_rack_from_tiger_chaos(cur, "8-КА ЗАБИТА! ПОБЕДА — %s!" % cur_name, "Партия завершена!")
+			return true
+		elif _rules.is_player_on_eight(_physics, opp):
+			var opp_name: String = _get_p1_name() if opp == 0 else _get_p2_name()
+			_finish_rack_from_tiger_chaos(opp, "8-КА ЗАБИТА! ПОБЕДА — %s!" % opp_name, "Партия завершена!")
+			return true
+		else:
+			b8.pocketed = false
+			b8.dropping = false
+			b8.pocket_id = -1
+			b8.height = 0.0
+			b8.reset_motion()
+			b8.pos = _physics.find_respot_position(8)
+			_sync_ball_visuals()
+			_hud.show_toast("8-КА ВОЗВРАЩЕНА НА СТОЛ", "Можно продолжать партию!", false, 2.0)
+	return false
+
 func _setup_tiger_mode_for_rack() -> void:
 	_clear_tiger_orbs()
 	_clear_shockwaves()
@@ -3430,9 +3601,10 @@ func _update_tiger_mode(delta: float) -> void:
 			var chaos_lvl_max: int = maxi(_get_upgrade_level(0, PoolConstants.TigerBuff.CHAOS_MULTIPLIER), _get_upgrade_level(1, PoolConstants.TigerBuff.CHAOS_MULTIPLIER))
 			_physics.cushion_bounce_mult = 1.0 + float(chaos_lvl_max) * 0.04
 
-		# Trigger WILD Chinese Tiger Chaos Events every ~10-15 seconds!
+		# Trigger WILD Chinese Tiger Chaos Events every ~10-15 seconds (after break shot)!
 		var can_chaos: bool = (
-			_phase != PoolConstants.GamePhase.PLACE_CUE_BALL
+			not _rules.is_break_shot
+			and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL
 			and _phase != PoolConstants.GamePhase.DECISION
 			and _phase != PoolConstants.GamePhase.GAME_OVER
 			and _chaos_event_timer <= 0.0
