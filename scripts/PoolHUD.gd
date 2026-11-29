@@ -2595,7 +2595,7 @@ func _refresh_settings_ui() -> void:
 		_style_button(_set_wmode_btns[i], sel_bg if i == _settings.window_mode else def_bg, COL_EMERALD if i == _settings.window_mode else COL_GOLD, 6)
 	for i in range(_set_res_btns.size()):
 		var active: bool = (i == _settings.resolution_idx)
-		_set_res_btns[i].disabled = (_settings.window_mode != 0)
+		_set_res_btns[i].disabled = false
 		_style_button(_set_res_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6, 4, 4)
 	for i in range(_set_vsync_btns.size()):
 		var active: bool = ((i == 1) == _settings.vsync_enabled)

@@ -362,7 +362,7 @@ var _next_item_uid: int = 1
 var _cases: Array[Dictionary] = []
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_init_fonts()
 	_init_case_catalog()
@@ -510,12 +510,8 @@ func _style_btn(btn: Button, bg: Color, accent: Color, radius: int = 8, px: int 
 
 func _build_phone() -> void:
 	_phone_frame = PanelContainer.new()
-	_phone_frame.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_phone_frame.offset_top = -PHONE_H * 0.5
-	_phone_frame.offset_bottom = PHONE_H * 0.5
-	_phone_frame.offset_left = 40.0
-	_phone_frame.offset_right = 40.0 + PHONE_W
 	_phone_frame.custom_minimum_size = Vector2(PHONE_W, PHONE_H)
+	_phone_frame.size = Vector2(PHONE_W, PHONE_H)
 	_phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 
 	# Titanium smartphone outer chassis
@@ -922,19 +918,21 @@ func _process(delta: float) -> void:
 	var target: float = 1.0 if _is_open else 0.0
 	if absf(_slide_t - target) > 0.002:
 		_slide_t = lerpf(_slide_t, target, clampf(delta * 14.0, 0.0, 1.0))
-		var eased: float = _slide_t * _slide_t * (3.0 - 2.0 * _slide_t)
-		var right_x: float = lerpf(PHONE_W + 40.0, -18.0, eased)
-		_phone_frame.offset_right = right_x
-		_phone_frame.offset_left = right_x - PHONE_W
-		_phone_frame.offset_top = -PHONE_H * 0.5
-		_phone_frame.offset_bottom = PHONE_H * 0.5
-		visible = _is_open or _slide_t > 0.01
-	elif _is_open:
-		_phone_frame.offset_right = -18.0
-		_phone_frame.offset_left = -18.0 - PHONE_W
-		visible = true
 	else:
-		visible = false
+		_slide_t = target
+
+	visible = _is_open or _slide_t > 0.01
+	if visible and _phone_frame != null:
+		var vp: Vector2 = get_viewport_rect().size
+		if vp.x < 100.0 or vp.y < 100.0:
+			vp = Vector2(1280.0, 720.0)
+		size = vp
+		var eased: float = _slide_t * _slide_t * (3.0 - 2.0 * _slide_t)
+		var ph: float = minf(PHONE_H, vp.y - 96.0)
+		var px: float = lerpf(vp.x + 28.0, vp.x - PHONE_W - 18.0, eased)
+		var py: float = maxf(16.0, (vp.y - ph) * 0.5 - 12.0)
+		_phone_frame.position = Vector2(px, py)
+		_phone_frame.size = Vector2(PHONE_W, ph)
 
 func toggle_phone() -> void:
 	set_phone_open(not _is_open)
@@ -944,6 +942,14 @@ func set_phone_open(open: bool) -> void:
 		return
 	_is_open = open
 	if open:
+		var vp: Vector2 = get_viewport_rect().size
+		if vp.x < 100.0 or vp.y < 100.0:
+			vp = Vector2(1280.0, 720.0)
+		size = vp
+		if _phone_frame != null and _slide_t <= 0.01:
+			var ph: float = minf(PHONE_H, vp.y - 96.0)
+			_phone_frame.position = Vector2(vp.x + 28.0, maxf(16.0, (vp.y - ph) * 0.5 - 12.0))
+			_phone_frame.size = Vector2(PHONE_W, ph)
 		visible = true
 	sound_requested.emit("phone_pop", 0.8)
 	phone_toggled.emit(_is_open)

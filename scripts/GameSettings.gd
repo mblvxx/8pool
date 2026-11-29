@@ -143,29 +143,36 @@ func load_settings() -> void:
 func apply_video_and_audio(viewport: Viewport) -> void:
 	# Headless safety: never invoke window resize calls in headless tests
 	var is_headless: bool = DisplayServer.get_name() == "headless"
+	var res: Vector2i = RESOLUTIONS[clampi(resolution_idx, 0, RESOLUTIONS.size() - 1)]
+
 	if not is_headless:
-		match window_mode:
-			0:
-				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
-				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-				var res: Vector2i = RESOLUTIONS[clampi(resolution_idx, 0, RESOLUTIONS.size() - 1)]
-				DisplayServer.window_set_size(res)
-				# Center window nicely on active monitor
-				var scr: int = DisplayServer.window_get_current_screen()
-				var scr_pos: Vector2i = DisplayServer.screen_get_position(scr)
-				var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
-				var target_pos := scr_pos + (scr_sz - res) / 2
-				target_pos.y = maxi(scr_pos.y + 24, target_pos.y)
-				DisplayServer.window_set_position(target_pos)
-			1:
-				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
-				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-			2:
-				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
-				var scr2: int = DisplayServer.window_get_current_screen()
-				DisplayServer.window_set_position(DisplayServer.screen_get_position(scr2))
-				DisplayServer.window_set_size(DisplayServer.screen_get_size(scr2))
+		var win: Window = viewport.get_window() if viewport != null else null
+		if win != null:
+			# Apply virtual content resolution immediately (works in Godot Editor embedded viewport, Windowed, AND Fullscreen!)
+			win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+			win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+			win.content_scale_size = res
+
+			match window_mode:
+				0:
+					win.borderless = false
+					win.mode = Window.MODE_WINDOWED
+					win.size = res
+					var scr: int = DisplayServer.window_get_current_screen()
+					var scr_pos: Vector2i = DisplayServer.screen_get_position(scr)
+					var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
+					var target_pos := scr_pos + (scr_sz - res) / 2
+					target_pos.y = maxi(scr_pos.y + 24, target_pos.y)
+					win.position = target_pos
+				1:
+					win.borderless = false
+					win.mode = Window.MODE_FULLSCREEN
+				2:
+					win.mode = Window.MODE_WINDOWED
+					win.borderless = true
+					var scr2: int = DisplayServer.window_get_current_screen()
+					win.position = DisplayServer.screen_get_position(scr2)
+					win.size = DisplayServer.screen_get_size(scr2)
 
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if vsync_enabled else DisplayServer.VSYNC_DISABLED)
 
@@ -173,6 +180,13 @@ func apply_video_and_audio(viewport: Viewport) -> void:
 	Engine.max_fps = max_fps
 
 	if viewport != null:
+		# Also adjust 3D render scaling cleanly based on selected resolution relative to native screen!
+		if not is_headless and window_mode != 0:
+			var scr_sz2: Vector2i = DisplayServer.screen_get_size(DisplayServer.window_get_current_screen())
+			if scr_sz2.y > 0:
+				viewport.scaling_3d_scale = clampf(float(res.y) / float(scr_sz2.y), 0.5, 1.5)
+		else:
+			viewport.scaling_3d_scale = 1.0
 		match msaa_idx:
 			0: viewport.msaa_3d = Viewport.MSAA_DISABLED
 			1: viewport.msaa_3d = Viewport.MSAA_2X
