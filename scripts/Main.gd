@@ -1,0 +1,2483 @@
+extends Node3D
+
+## Main American 8-Ball Pool 3D Controller
+## Features full 3D First-Person Walk-Around mode inside an atmospheric billiards club:
+## walk freely around the 9-foot table with WASD + Mouse Look, lean down behind the cue ball
+## into a real 3D shot stance, pull back to strike with authentic spin & WPA 8-Ball rules!
+
+const WALK_EYE_Y: float = 0.84          # ~1.62m above floor (floor is at y = -0.78)
+const WALK_SPEED: float = 2.15          # m/s comfortable walking speed around the table
+const ROOM_BOUND_X: float = 3.55
+const ROOM_BOUND_Z: float = 2.75
+const TABLE_BLOCK_X: float = 1.72       # Outer rail 1.44m + player body clearance
+const TABLE_BLOCK_Z: float = 1.08       # Outer rail 0.80m + player body clearance
+
+var _physics: PoolPhysics
+var _rules: PoolRules
+var _room: PoolRoom3D
+var _table: PoolTable3D
+var _cue_stick: CueStick3D
+var _aim_guide: AimGuide3D
+var _fp_hands: FirstPersonHands3D
+var _p1_model: PoolPlayer3D
+var _p2_model: PoolPlayer3D
+var _sound: SoundGen
+var _hud: PoolHUD
+var _camera: Camera3D
+var _net: PoolNetwork
+
+var _ball_meshes: Array[MeshInstance3D] = []
+var _ball_shadows: Array[MeshInstance3D] = []
+var _placement_ring: MeshInstance3D
+var _placement_ring_mat: StandardMaterial3D
+
+# Match state
+var _phase: int = PoolConstants.GamePhase.MENU
+var _vs_ai: bool = true
+var _brawl_mode: bool = false
+var _lan_mode: bool = false
+var _ai_difficulty: int = PoolConstants.AIDifficulty.MEDIUM
+var _felt_theme: int = PoolConstants.FeltTheme.CLASSIC_GREEN
+var _camera_mode: int = PoolConstants.CameraMode.WALK_3D
+
+# LAN sync state
+var _net_sim_sync_accum: float = 0.0
+var _net_avatar_sync_accum: float = 0.0
+var _net_cue_preview_accum: float = 0.0
+var _net_audio_batch: Array = []
+var _remote_in_stance: bool = false
+var _remote_aim_dir: Vector2 = Vector2.RIGHT
+var _remote_shot_power: float = 0.0
+var _remote_english_xy: Vector2 = Vector2.ZERO
+
+# Brawl mode ("Драка киями — без HP!") state
+var _player_swing_cd: float = 0.0
+var _player_throw_cd: float = 0.0
+var _player_blocking: bool = false
+var _player_knock_vel: Vector2 = Vector2.ZERO
+var _player_dizzy_timer: float = 0.0
+var _cam_shake: float = 0.0
+var _ai_harass_timer: float = 1.4
+var _ai_attack_cd: float = 0.0
+var _ai_chasing_player: bool = false
+var _ai_stagger_hits: int = 0
+var _ai_stagger_decay: float = 0.0
+var _is_walking_this_frame: bool = false
+var _held_ball_id: int = -1
+var _held_ball_from_table: bool = false
+var _chalk_projectiles: Array[Dictionary] = []
+var _thrown_balls: Array[Dictionary] = []
+var _dust_puffs: Array[Dictionary] = []
+var _chalk_mat: StandardMaterial3D
+var _dust_mat: StandardMaterial3D
+
+# First-person walk state
+var _walk_pos: Vector2 = Vector2(-2.12, 0.0)
+var _walk_yaw: float = -PI * 0.5        # Facing +X toward the rack at start
+var _walk_pitch: float = -0.34          # Looking gently down at the table
+var _in_shot_stance: bool = false
+var _stance_height: float = 0.28        # Eye height above felt in cue stance
+var _stance_dist: float = 0.86          # Distance behind cue ball in cue stance
+var _cursor_unlocked_manually: bool = false
+
+# Free 3D Orbit mode state (never top-down!)
+var _orbit_yaw: float = -PI * 0.5
+var _orbit_pitch: float = 0.52          # ~30 deg comfortable 3D angle
+var _orbit_dist: float = 2.45
+var _orbit_dragging: bool = false
+
+# Aiming & shot charging state
+var _aim_dir: Vector2 = Vector2.RIGHT
+var _english_xy: Vector2 = Vector2.ZERO
+var _charging_drag: bool = false
+var _drag_start_screen: Vector2 = Vector2.ZERO
+var _drag_pull_accum: float = 0.0
+var _charging_space: bool = false
+var _space_dir: float = 1.0
+var _shot_power: float = 0.0
+var _hovered_pocket: int = -1
+var _can_reposition_cue: bool = false
+
+# AI coroutine pacing
+var _ai_timer: float = 0.0
+var _ai_pending_shot: Dictionary = {}
+var _ai_stage: int = 0
+
+func _ready() -> void:
+	_physics = PoolPhysics.new()
+	_rules = PoolRules.new()
+
+	_setup_environment_and_lights()
+	_setup_camera()
+
+	_room = PoolRoom3D.new()
+	add_child(_room)
+
+	_table = PoolTable3D.new()
+	add_child(_table)
+
+	_cue_stick = CueStick3D.new()
+	_cue_stick.visible = false
+	add_child(_cue_stick)
+
+	_aim_guide = AimGuide3D.new()
+	_aim_guide.visible = false
+	add_child(_aim_guide)
+
+	_fp_hands = FirstPersonHands3D.new()
+	add_child(_fp_hands)
+
+	_p1_model = PoolPlayer3D.new()
+	_p1_model.configure_appearance(true)
+	_p1_model.world_pos = Vector2(-2.05, 0.25)
+	_p1_model.facing_yaw = -PI * 0.5
+	add_child(_p1_model)
+
+	_p2_model = PoolPlayer3D.new()
+	_p2_model.configure_appearance(false)
+	_p2_model.world_pos = Vector2(0.15, -1.72)
+	_p2_model.facing_yaw = PI
+	add_child(_p2_model)
+
+	_sound = SoundGen.new()
+	add_child(_sound)
+
+	_net = PoolNetwork.new()
+	add_child(_net)
+	_connect_network_signals()
+
+	_build_ball_nodes()
+	_build_placement_ring()
+	_init_brawl_materials()
+
+	_hud = PoolHUD.new()
+	add_child(_hud)
+	_connect_hud_signals()
+
+	# Rack balls attractively behind the start menu
+	_rules.rack_balls(_physics)
+	_sync_ball_visuals()
+	_hud.update_camera_label(_camera_mode)
+	_hud.update_felt_label(_felt_theme)
+	_update_character_visibility()
+	_update_mouse_capture()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if _net != null:
+			_net.disconnect_lan()
+			_net.stop_discovery()
+
+func _setup_environment_and_lights() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.04, 0.045, 0.05)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.28, 0.27, 0.25)
+	env.ambient_light_energy = 0.62
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.ssao_enabled = true
+	env.ssao_radius = 0.35
+	env.ssao_intensity = 1.15
+	env.glow_enabled = true
+	env.glow_intensity = 0.28
+	env.glow_bloom = 0.10
+
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	# Main overhead pool-lamp key light (gives crisp specular reflections on every ball)
+	var dir_light := DirectionalLight3D.new()
+	dir_light.rotation_degrees = Vector3(-74.0, 22.0, 0.0)
+	dir_light.light_color = Color(1.0, 0.96, 0.89)
+	dir_light.light_energy = 0.92
+	dir_light.shadow_enabled = true
+	dir_light.shadow_opacity = 0.45
+	dir_light.shadow_blur = 2.0
+	add_child(dir_light)
+
+	# 3-shade billiard chandelier overhead warm spots matching PoolRoom3D shades
+	for lx in [-0.74, 0.0, 0.74]:
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(lx, 1.42, 0.0)
+		spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		spot.light_color = Color(1.0, 0.93, 0.78)
+		spot.light_energy = 2.75
+		spot.spot_range = 4.2
+		spot.spot_angle = 54.0
+		spot.spot_attenuation = 1.15
+		add_child(spot)
+
+func _setup_camera() -> void:
+	_camera = Camera3D.new()
+	_camera.fov = 56.0
+	_camera.near = 0.04
+	_camera.far = 35.0
+	add_child(_camera)
+	_camera.look_at_from_position(Vector3(-2.12, WALK_EYE_Y, 0.0), Vector3(0.0, 0.0, 0.0), Vector3.UP)
+
+func _build_ball_nodes() -> void:
+	var sphere := SphereMesh.new()
+	sphere.radius = PoolConstants.BALL_RADIUS
+	sphere.height = PoolConstants.BALL_DIAMETER
+	sphere.radial_segments = 48
+	sphere.rings = 32
+
+	var shadow_plane := PlaneMesh.new()
+	var s_sz: float = PoolConstants.BALL_DIAMETER * 1.48
+	shadow_plane.size = Vector2(s_sz, s_sz)
+
+	var shadow_mat := StandardMaterial3D.new()
+	shadow_mat.albedo_texture = ProMeshGen.get_soft_shadow_texture()
+	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	shadow_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	for i in range(16):
+		var mi := MeshInstance3D.new()
+		mi.mesh = sphere
+		mi.material_override = BallTextureGen.get_ball_material(i)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		add_child(mi)
+		_ball_meshes.append(mi)
+
+		var sh := MeshInstance3D.new()
+		sh.mesh = shadow_plane
+		sh.material_override = shadow_mat
+		sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(sh)
+		_ball_shadows.append(sh)
+
+func _build_placement_ring() -> void:
+	_placement_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = PoolConstants.BALL_RADIUS * 1.15
+	torus.outer_radius = PoolConstants.BALL_RADIUS * 1.42
+	torus.rings = 28
+	torus.ring_segments = 8
+	_placement_ring.mesh = torus
+	_placement_ring.scale = Vector3(1.0, 0.25, 1.0)
+	_placement_ring_mat = StandardMaterial3D.new()
+	_placement_ring_mat.albedo_color = Color(0.30, 0.95, 0.55, 0.85)
+	_placement_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_placement_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_placement_ring.material_override = _placement_ring_mat
+	_placement_ring.visible = false
+	add_child(_placement_ring)
+
+func _connect_hud_signals() -> void:
+	_hud.start_game_requested.connect(_on_start_game)
+	_hud.new_rack_requested.connect(_on_new_rack)
+	_hud.return_to_menu_requested.connect(_on_return_to_menu)
+	_hud.quit_game_requested.connect(_on_quit_game)
+	_hud.camera_cycle_requested.connect(_cycle_camera)
+	_hud.felt_cycle_requested.connect(_cycle_felt)
+	_hud.mute_toggled.connect(func(m: bool): _sound.muted = m)
+	_hud.spin_changed.connect(func(v: Vector2): _english_xy = v)
+	_hud.decision_chosen.connect(_on_decision_chosen)
+	_hud.lan_lobby_opened.connect(_on_lan_lobby_opened)
+	_hud.lan_lobby_closed.connect(_on_lan_lobby_closed)
+	_hud.lan_host_requested.connect(_on_lan_host_requested)
+	_hud.lan_cancel_host_requested.connect(_on_lan_cancel_host_requested)
+	_hud.lan_join_requested.connect(_on_lan_join_requested)
+	_hud.lan_refresh_requested.connect(func(): _net.start_discovery())
+
+func _connect_network_signals() -> void:
+	_net.lan_host_started.connect(_on_lan_host_started)
+	_net.lan_servers_updated.connect(_on_lan_servers_updated)
+	_net.lan_connected.connect(_on_lan_connected)
+	_net.lan_disconnected.connect(_on_lan_disconnected)
+	_net.lan_error.connect(_on_lan_error)
+	_net.rack_synced.connect(_on_net_rack_synced)
+	_net.balls_snapshot_received.connect(_on_net_balls_snapshot)
+	_net.cue_preview_received.connect(_on_net_cue_preview)
+	_net.place_cue_requested.connect(_on_net_place_cue)
+	_net.pocket_called_received.connect(_on_net_pocket_called)
+	_net.shot_requested.connect(_on_net_shot_requested)
+	_net.shot_started_received.connect(_on_net_shot_started)
+	_net.turn_outcome_received.connect(_on_net_turn_outcome)
+	_net.decision_requested.connect(_on_net_decision_requested)
+	_net.new_rack_requested_net.connect(_on_net_new_rack_requested)
+	_net.felt_theme_synced.connect(_on_net_felt_theme_synced)
+	_net.remote_avatar_received.connect(_on_net_remote_avatar)
+
+func _is_lan_host() -> bool:
+	return _lan_mode and _net.is_host
+
+func _is_lan_client() -> bool:
+	return _lan_mode and not _net.is_host
+
+func _is_local_turn() -> bool:
+	if _lan_mode:
+		return _rules.current_player == _net.local_player_idx
+	return not _is_current_turn_ai()
+
+func _get_p1_name() -> String:
+	if _lan_mode:
+		return _net.host_name.to_upper()
+	return "ИГРОК 1"
+
+func _get_p2_name() -> String:
+	if _lan_mode:
+		return _net.client_name.to_upper()
+	if not _vs_ai:
+		return "ИГРОК 2"
+	if _brawl_mode:
+		return "БЕРСЕРК ИИ"
+	match _ai_difficulty:
+		PoolConstants.AIDifficulty.EASY: return "ИИ (НОВИЧОК)"
+		PoolConstants.AIDifficulty.MEDIUM: return "ИИ (ЛЮБИТЕЛЬ)"
+		_: return "ИИ (ПРОФИ)"
+
+func _is_current_turn_ai() -> bool:
+	return (not _lan_mode) and _vs_ai and _rules.current_player == 1
+
+func _update_mouse_capture() -> void:
+	var should_capture: bool = (
+		_phase != PoolConstants.GamePhase.MENU
+		and _phase != PoolConstants.GamePhase.GAME_OVER
+		and _phase != PoolConstants.GamePhase.DECISION
+		and not _hud.is_any_modal_open()
+		and _camera_mode == PoolConstants.CameraMode.WALK_3D
+		and not _cursor_unlocked_manually
+	)
+	if should_capture:
+		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	else:
+		if Input.mouse_mode != Input.MOUSE_MODE_VISIBLE:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+	var show_crosshair: bool = should_capture and not _in_shot_stance
+	_hud.set_crosshair_visible(show_crosshair)
+
+func _on_start_game(game_mode: int, difficulty: int, felt_theme: int) -> void:
+	_net.disconnect_lan()
+	_net.stop_discovery()
+	_lan_mode = false
+	_hud.set_lan_mode(false)
+	_p1_model.network_controlled = false
+	_p2_model.network_controlled = false
+	_vs_ai = (game_mode != PoolConstants.GameMode.CLASSIC_2P)
+	_brawl_mode = (game_mode == PoolConstants.GameMode.BRAWL_AI)
+	_ai_difficulty = difficulty
+	_felt_theme = felt_theme
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+	_cursor_unlocked_manually = false
+	_rules.reset_match()
+	_start_rack(0)
+
+func _on_new_rack() -> void:
+	if _is_lan_client():
+		_net.send_new_rack_request()
+		_hud.show_toast("ЗАПРОС НОВОЙ ПАРТИИ", "Ожидаем старт новой пирамиды от хоста...", false, 2.6)
+		return
+	var next_breaker: int = (_rules.player_wins[0] + _rules.player_wins[1]) % 2
+	_cursor_unlocked_manually = false
+	_start_rack(next_breaker)
+
+func _on_quit_game() -> void:
+	_net.disconnect_lan()
+	_net.stop_discovery()
+	get_tree().quit()
+
+func _on_return_to_menu() -> void:
+	if _lan_mode or _net.is_active:
+		_net.disconnect_lan()
+	_net.stop_discovery()
+	_lan_mode = false
+	_hud.set_lan_mode(false)
+	_remote_in_stance = false
+	_p1_model.network_controlled = false
+	_p2_model.network_controlled = false
+	_phase = PoolConstants.GamePhase.MENU
+	_in_shot_stance = false
+	_charging_drag = false
+	_charging_space = false
+	_shot_power = 0.0
+	_cue_stick.visible = false
+	_aim_guide.visible = false
+	_fp_hands.hide_all()
+	_placement_ring.visible = false
+	_table.set_kitchen_highlight(false)
+	_table.set_pocket_indicators(-1, false)
+	_hud.set_action_prompt("")
+	_clear_brawl_projectiles()
+	_release_held_ball_back_to_table()
+	_p1_model.brawl_armed = false
+	_p2_model.brawl_armed = false
+	_p1_model.reset_brawl_state()
+	_p2_model.reset_brawl_state()
+	_hud.show_menu(true)
+	_p1_model.teleport_to(Vector2(-2.05, 0.25), Vector2.ZERO)
+	_p2_model.teleport_to(Vector2(0.15, -1.72), Vector2.ZERO)
+	_update_character_visibility()
+	_update_mouse_capture()
+
+func _start_rack(breaker: int) -> void:
+	_rules.start_new_rack(breaker)
+	_rules.rack_balls(_physics)
+	_english_xy = Vector2.ZERO
+	_hud.reset_spin_widget()
+	_shot_power = 0.0
+	_hud.update_power(0.0)
+	_aim_dir = Vector2.RIGHT
+	_in_shot_stance = false
+	_remote_in_stance = false
+	# Stand at the head of the table looking straight down the felt toward the triangle rack
+	_walk_pos = Vector2(-2.12, 0.0)
+	_walk_yaw = -PI * 0.5
+	_walk_pitch = -0.34
+	_p1_model.teleport_to(Vector2(-2.05, 0.0), Vector2.ZERO)
+	_p2_model.teleport_to(Vector2(0.0, -1.75), Vector2.ZERO)
+	_p1_model.reset_brawl_state()
+	_p2_model.reset_brawl_state()
+	_p1_model.brawl_armed = _brawl_mode
+	_p2_model.brawl_armed = _brawl_mode
+	_player_swing_cd = 0.0
+	_player_throw_cd = 0.0
+	_player_blocking = false
+	_player_knock_vel = Vector2.ZERO
+	_player_dizzy_timer = 0.0
+	_cam_shake = 0.0
+	_ai_harass_timer = 1.4
+	_ai_attack_cd = 0.0
+	_ai_chasing_player = false
+	_ai_stagger_hits = 0
+	_ai_stagger_decay = 0.0
+	_held_ball_id = -1
+	_held_ball_from_table = false
+	_fp_hands.set_held_brawl_ball(-1)
+	_clear_brawl_projectiles()
+	_fp_hands.hide_all()
+	_sync_ball_visuals()
+	_enter_turn_phase()
+	var bname := _get_p1_name() if breaker == 0 else _get_p2_name()
+	if _is_lan_host():
+		var toast_sub := "%s: ходите вокруг стола (WASD) и поставьте биток (ЛКМ)." % bname
+		_net.send_rack_sync(_build_full_snapshot("НОВАЯ ПАРТИЯ — РАЗБОЙ!", toast_sub))
+	if _brawl_mode:
+		_hud.show_toast("БАРНЫЙ ХАОС — БЕЗ HP!", "[F] удар кием • [T] схватить/кинуть шар! • [G] мелок • [ПКМ] блок/отражение!", false, 4.5)
+	else:
+		_hud.show_toast("НОВАЯ ПАРТИЯ — РАЗБОЙ!", "%s: ходите вокруг стола (WASD) и поставьте биток (ЛКМ)." % bname, false, 3.6)
+
+func _enter_turn_phase() -> void:
+	_charging_drag = false
+	_charging_space = false
+	_shot_power = 0.0
+	_hud.update_power(0.0)
+	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+
+	# Ensure cue ball is back on table if it was scratched
+	var cue := _physics.balls[0]
+	if cue.pocketed or cue.dropping:
+		cue.pocketed = false
+		cue.dropping = false
+		cue.height = 0.0
+		cue.reset_motion()
+		var def_pos := Vector2(PoolConstants.HEAD_STRING_X - 0.14, 0.0)
+		if not _physics.is_valid_ball_placement(def_pos, 0, _rules.behind_head_string):
+			def_pos = _physics.find_respot_position(0)
+		cue.pos = def_pos
+
+	if _is_current_turn_ai():
+		_phase = PoolConstants.GamePhase.AI_THINKING
+		_in_shot_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_placement_ring.visible = false
+		_table.set_kitchen_highlight(false)
+		_table.set_pocket_indicators(-1, false)
+		_ai_stage = 1
+		_ai_timer = 0.45
+		_hud.update_status("ХОД СОПЕРНИКА", "%s осматривает стол и подходит к битку..." % _get_p2_name())
+		_hud.set_action_prompt("WASD — свободно ходите вокруг стола и наблюдайте за соперником")
+		_update_character_visibility()
+		_update_mouse_capture()
+		return
+
+	if _lan_mode and not _is_local_turn():
+		_phase = PoolConstants.GamePhase.WAITING_OPPONENT
+		_in_shot_stance = false
+		_remote_in_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_placement_ring.visible = false
+		_table.set_kitchen_highlight(_rules.ball_in_hand and _rules.behind_head_string)
+		_table.set_pocket_indicators(_rules.called_pocket, _rules.called_pocket != -1)
+		var opp_name := _get_p1_name() if _rules.current_player == 0 else _get_p2_name()
+		if _rules.ball_in_hand:
+			_hud.update_status("ХОД СОПЕРНИКА", "%s ставит биток на стол..." % opp_name)
+		else:
+			_hud.update_status("ХОД СОПЕРНИКА", "%s целится и готовится к удару..." % opp_name)
+		_hud.set_action_prompt("WASD — свободно ходите вокруг стола и наблюдайте за соперником")
+		_update_character_visibility()
+		_update_mouse_capture()
+		return
+
+	# Human player turn: send opponent character politely to a watching spot away from cue ball (offline only)
+	if not _lan_mode:
+		var opp_model := _p2_model if _rules.current_player == 0 else _p1_model
+		var watch_z: float = -1.75 if _physics.balls[0].pos.y >= 0.0 else 1.75
+		var watch_x: float = clampf(-_physics.balls[0].pos.x * 0.5, -1.2, 1.2)
+		opp_model.walk_to(Vector2(watch_x, watch_z))
+
+	# Human player turn
+	if _rules.ball_in_hand:
+		_phase = PoolConstants.GamePhase.PLACE_CUE_BALL
+		_in_shot_stance = false
+		_can_reposition_cue = true
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_placement_ring.visible = true
+		_table.set_kitchen_highlight(_rules.behind_head_string)
+		_table.set_pocket_indicators(-1, false)
+		if _rules.is_break_shot:
+			_hud.update_status("РАЗБОЙ ПИРАМИДЫ", "Наведите взгляд на зону дома и нажмите ЛКМ")
+			_hud.set_action_prompt("WASD: ходить | Наведите прицел на сукно за линией дома → [ЛКМ] поставить биток")
+		elif _rules.behind_head_string:
+			_hud.update_status("БИТОК С РУКИ (ЗА ЛИНИЕЙ)", "Поставьте биток за линией дома (ЛКМ)")
+			_hud.set_action_prompt("Наведите взгляд на зону дома → [ЛКМ] поставить биток")
+		else:
+			_hud.update_status("БИТОК С РУКИ", "Обойдите стол и поставьте биток в любое место (ЛКМ)")
+			_hud.set_action_prompt("WASD: обойти стол | Наведите на сукно → [ЛКМ] поставить биток")
+		_update_character_visibility()
+		_update_mouse_capture()
+	else:
+		_can_reposition_cue = false
+		_enter_aiming_phase(false)
+
+func _enter_aiming_phase(start_in_stance: bool) -> void:
+	_phase = PoolConstants.GamePhase.AIMING
+	_placement_ring.visible = false
+	_table.set_kitchen_highlight(false)
+
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		_in_shot_stance = start_in_stance
+		if start_in_stance:
+			_enter_shot_stance()
+		else:
+			_cue_stick.visible = false
+			_aim_guide.visible = false
+			_fp_hands.hide_all()
+			_point_aim_at_nearest_legal_ball()
+	else:
+		_in_shot_stance = false
+		_cue_stick.visible = true
+		_aim_guide.visible = true
+		_fp_hands.hide_all()
+		_point_aim_at_nearest_legal_ball()
+
+	_update_character_visibility()
+	_refresh_aim_status_and_pockets()
+	_update_mouse_capture()
+
+func _enter_shot_stance() -> void:
+	_release_held_ball_back_to_table()
+	_in_shot_stance = true
+	_cue_stick.visible = true
+	_aim_guide.visible = true
+	_stance_height = 0.28
+	_stance_dist = 0.86
+
+	# Aim naturally from where the player was standing toward the cue ball!
+	var cue := _physics.balls[0]
+	var from_walk: Vector2 = cue.pos - _walk_pos
+	if from_walk.length() > 0.12:
+		_aim_dir = from_walk.normalized()
+	else:
+		_point_aim_at_nearest_legal_ball()
+
+	_refresh_aim_status_and_pockets()
+	_update_mouse_capture()
+
+func _exit_shot_stance() -> void:
+	if not _in_shot_stance:
+		return
+	_in_shot_stance = false
+	_charging_drag = false
+	_charging_space = false
+	_shot_power = 0.0
+	_hud.update_power(0.0)
+	_cue_stick.visible = false
+	_aim_guide.visible = false
+	_fp_hands.hide_all()
+
+	# Place standing position smoothly behind the cue ball (pushed safely outside the table)
+	var cue := _physics.balls[0]
+	var stand_cand := cue.pos - _aim_dir * 0.95
+	_walk_pos = _resolve_walk_collision(stand_cand, _walk_pos)
+	# Face the cue ball seamlessly so there is zero camera snap!
+	var to_cue := cue.pos - _walk_pos
+	if to_cue.length() > 0.05:
+		_walk_yaw = atan2(-to_cue.x, -to_cue.y)
+		_walk_pitch = -0.36
+
+	_refresh_aim_status_and_pockets()
+	_update_mouse_capture()
+
+func _point_aim_at_nearest_legal_ball() -> void:
+	var cue := _physics.balls[0]
+	if _rules.is_break_shot:
+		_aim_dir = (Vector2(PoolConstants.FOOT_SPOT_X, 0.0) - cue.pos).normalized()
+		return
+	var best_d: float = 999.0
+	var best_dir: Vector2 = _aim_dir
+	for id in range(1, 16):
+		var b := _physics.balls[id]
+		if b.pocketed or b.dropping:
+			continue
+		if _rules.is_legal_first_target(_physics, _rules.current_player, id):
+			var d: float = cue.pos.distance_to(b.pos)
+			if d < best_d:
+				best_d = d
+				best_dir = (b.pos - cue.pos).normalized()
+	_aim_dir = best_dir
+
+func _refresh_aim_status_and_pockets() -> void:
+	var pname := _get_p1_name() if _rules.current_player == 0 else _get_p2_name()
+	var on_eight := _rules.is_player_on_eight(_physics, _rules.current_player)
+
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		if _in_shot_stance:
+			if on_eight and _rules.called_pocket == -1:
+				_hud.set_action_prompt("УДАР ПО 8-КЕ: выберите лузу клавишами [1–6] • [ПКМ / E] встать")
+			elif _brawl_mode:
+				_hud.set_action_prompt("Стойка: [ЛКМ назад / Пробел] удар • [F] отбиться кием! • [ПКМ / E] встать")
+			else:
+				_hud.set_action_prompt("Стойка: [Зажать ЛКМ назад / Пробел] удар • [Shift] микро-прицел • [ПКМ / E] встать")
+		else:
+			var rep_txt: String = " • [R] переставить биток" if _can_reposition_cue else ""
+			if _brawl_mode:
+				if _held_ball_id != -1:
+					_hud.set_action_prompt("В РУКЕ ШАР #%d! [T / ЛКМ] ШВЫРНУТЬ! • [F] удар кием • [ПКМ] блок" % _held_ball_id)
+				else:
+					_hud.set_action_prompt("ХАОС: [F] кий • [T] взять/кинуть шар • [G] мелок • [ПКМ] блок • [E] к битку" + rep_txt)
+			elif on_eight and _rules.called_pocket == -1:
+				_hud.set_action_prompt("WASD: обойти стол • [1–6 / Q] заказать лузу для 8-ки • [E / ЛКМ] к удару")
+			else:
+				_hud.set_action_prompt("WASD: ходить вокруг стола • [E / ЛКМ] наклониться к битку" + rep_txt)
+	else:
+		_hud.set_action_prompt("")
+
+	if _rules.is_break_shot:
+		_hud.update_status("РАЗБОЙ — " + pname, "Подойдите к битку и нажмите E / ЛКМ для удара")
+		_table.set_pocket_indicators(-1, false)
+	elif on_eight:
+		if _rules.called_pocket == -1:
+			_hud.update_status("УДАР ПО 8-КЕ — " + pname, "Закажите лузу клавишами 1–6 (или Q глядя на лузу)!")
+		else:
+			var pnames := PoolConstants.get_pocket_names_ru()
+			_hud.update_status("8-КА → " + pnames[_rules.called_pocket].to_upper(), "Цельтесь и бейте! Клавиши 1–6 меняют лузу.")
+		_table.set_pocket_indicators(_rules.called_pocket, true, _hovered_pocket)
+	else:
+		if _rules.is_table_open():
+			_hud.update_status("ОТКРЫТЫЙ СТОЛ — " + pname, "Забейте сплошной (1–7) или полосатый (9–15)")
+		else:
+			var grp_txt := "Сплошные (1–7)" if _rules.player_groups[_rules.current_player] == PoolConstants.BallGroup.SOLIDS else "Полосатые (9–15)"
+			_hud.update_status(pname + " • " + grp_txt, "Осмотрите стол и выполните удар")
+		_table.set_pocket_indicators(_rules.called_pocket, _rules.called_pocket != -1, _hovered_pocket)
+
+func _physics_process(delta: float) -> void:
+	if _phase == PoolConstants.GamePhase.SIMULATING:
+		if _is_lan_client():
+			return
+		_physics.step(delta)
+		_drain_audio_events()
+		_sync_ball_visuals()
+		if _is_lan_host():
+			_net_sim_sync_accum += delta
+			if _net_sim_sync_accum >= 0.033:
+				_net_sim_sync_accum = 0.0
+				_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
+				_net_audio_batch = []
+		if not _physics.is_any_ball_moving():
+			if _is_lan_host():
+				_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
+				_net_audio_batch = []
+			_on_shot_settled()
+
+func _process(delta: float) -> void:
+	_update_mouse_capture()
+	_is_walking_this_frame = false
+
+	if _player_swing_cd > 0.0:
+		_player_swing_cd = maxf(0.0, _player_swing_cd - delta)
+	if _player_throw_cd > 0.0:
+		_player_throw_cd = maxf(0.0, _player_throw_cd - delta)
+	if _ai_attack_cd > 0.0:
+		_ai_attack_cd = maxf(0.0, _ai_attack_cd - delta)
+	if _ai_stagger_decay > 0.0:
+		_ai_stagger_decay = maxf(0.0, _ai_stagger_decay - delta)
+		if _ai_stagger_decay <= 0.0:
+			_ai_stagger_hits = 0
+	if _player_dizzy_timer > 0.0:
+		_player_dizzy_timer = maxf(0.0, _player_dizzy_timer - delta)
+	if _cam_shake > 0.0:
+		_cam_shake = maxf(0.0, _cam_shake - delta * 2.8)
+
+	# Player knockback slide from AI cue whacks
+	if _player_knock_vel.length_squared() > 0.001:
+		_walk_pos = _resolve_walk_collision(_walk_pos + _player_knock_vel * delta, _walk_pos)
+		_player_knock_vel = _player_knock_vel.lerp(Vector2.ZERO, clampf(delta * 8.0, 0.0, 1.0))
+
+	if _phase != PoolConstants.GamePhase.MENU and not _hud.is_any_modal_open():
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			_process_walk_movement(delta)
+		else:
+			_process_orbit_keys(delta)
+
+	_update_camera(delta)
+
+	if _phase == PoolConstants.GamePhase.MENU:
+		_p1_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
+		_p2_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
+		return
+
+	if _lan_mode and _net.is_in_match:
+		_net_avatar_sync_accum += delta
+		if _net_avatar_sync_accum >= 0.05:
+			_net_avatar_sync_accum = 0.0
+			var is_local_aiming: bool = (_phase == PoolConstants.GamePhase.AIMING) and (_in_shot_stance or _camera_mode == PoolConstants.CameraMode.ORBIT_3D)
+			_net.send_avatar_pose(_walk_pos, _walk_yaw, _is_walking_this_frame, is_local_aiming, _aim_dir, _shot_power, _english_xy)
+
+	if _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+		_update_brawl_projectiles(delta)
+		_update_ai_brawl_harassment(delta)
+		# Show carried melee cue & hands whenever standing in WALK_3D (except during ball placement)
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL:
+			_fp_hands.update_brawl_view(_camera.global_transform, _is_walking_this_frame, _player_blocking)
+		else:
+			_player_blocking = false
+
+	# Keep watching characters looking at the cue ball / action on the table
+	var cue_3d := Vector3(_physics.balls[0].pos.x, PoolConstants.BALL_RADIUS, _physics.balls[0].pos.y)
+	if _phase == PoolConstants.GamePhase.SIMULATING:
+		_p1_model.set_idle_watching(cue_3d)
+		if not _brawl_mode or not _ai_chasing_player:
+			_p2_model.set_idle_watching(cue_3d)
+	elif _phase != PoolConstants.GamePhase.AI_THINKING and _phase != PoolConstants.GamePhase.WAITING_OPPONENT:
+		var idle_m := _p2_model if _rules.current_player == 0 else _p1_model
+		if not (_brawl_mode and idle_m == _p2_model and _ai_chasing_player):
+			idle_m.set_idle_watching(cue_3d)
+
+	if _phase == PoolConstants.GamePhase.PLACE_CUE_BALL:
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			_update_gaze_ball_placement()
+		if _lan_mode and _net.is_in_match:
+			_net_cue_preview_accum += delta
+			if _net_cue_preview_accum >= 0.06:
+				_net_cue_preview_accum = 0.0
+				_net.send_cue_preview(_physics.balls[0].pos)
+
+	if _phase == PoolConstants.GamePhase.WAITING_OPPONENT:
+		if _remote_in_stance and not _rules.ball_in_hand:
+			_cue_stick.visible = true
+			_cue_stick.update_pose(_physics.balls[0].pos, _remote_aim_dir, _remote_shot_power, _remote_english_xy)
+			_hud.update_power(_remote_shot_power)
+		else:
+			_cue_stick.visible = false
+		return
+
+	if _phase == PoolConstants.GamePhase.AI_THINKING:
+		_step_ai(delta)
+		return
+
+	if _phase == PoolConstants.GamePhase.AIMING:
+		_process_spin_keys(delta)
+
+		# Spacebar power charge oscillation
+		if _charging_space:
+			_shot_power += _space_dir * delta * 1.05
+			if _shot_power >= 1.0:
+				_shot_power = 1.0
+				_space_dir = -1.0
+			elif _shot_power <= 0.05:
+				_shot_power = 0.05
+				_space_dir = 1.0
+			_hud.update_power(_shot_power)
+
+		# Hover pocket detection via center gaze when walking in 3D
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+			var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
+			_hovered_pocket = _find_pocket_at_point(gaze_pt)
+			if _rules.is_player_on_eight(_physics, _rules.current_player):
+				_table.set_pocket_indicators(_rules.called_pocket, true, _hovered_pocket)
+
+		if _in_shot_stance or _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+			_update_aiming_visuals()
+
+func _process_walk_movement(delta: float) -> void:
+	# Walk freely around the table whenever NOT locked into cue stance!
+	if _in_shot_stance:
+		# Pressing W/S while in stance smoothly stands you up if not charging a shot
+		if not _charging_drag and not _charging_space:
+			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_S):
+				_exit_shot_stance()
+				return
+			# A/D gently micro-orbits cue stance around the cue ball!
+			var rot_in: float = 0.0
+			if Input.is_key_pressed(KEY_A):
+				rot_in -= 1.0
+			if Input.is_key_pressed(KEY_D):
+				rot_in += 1.0
+			if absf(rot_in) > 0.0:
+				var spd: float = 0.16 if Input.is_key_pressed(KEY_SHIFT) else 0.65
+				_aim_dir = _aim_dir.rotated(rot_in * spd * delta).normalized()
+		return
+
+	var fwd_in: float = 0.0
+	var side_in: float = 0.0
+	if Input.is_key_pressed(KEY_W):
+		fwd_in += 1.0
+	if Input.is_key_pressed(KEY_S):
+		fwd_in -= 1.0
+	if Input.is_key_pressed(KEY_D):
+		side_in += 1.0
+	if Input.is_key_pressed(KEY_A):
+		side_in -= 1.0
+
+	if absf(fwd_in) > 0.0 or absf(side_in) > 0.0:
+		_is_walking_this_frame = true
+		# Camera forward in XZ plane from _walk_yaw (yaw=0 looks along -Z)
+		var fwd := Vector2(-sin(_walk_yaw), -cos(_walk_yaw))
+		var right := Vector2(cos(_walk_yaw), -sin(_walk_yaw))
+		var move_dir := (fwd * fwd_in + right * side_in).normalized()
+		var spd: float = WALK_SPEED * (0.55 if Input.is_key_pressed(KEY_SHIFT) else 1.0)
+		var desired := _walk_pos + move_dir * spd * delta
+		_walk_pos = _resolve_walk_collision(desired, _walk_pos)
+
+func _resolve_walk_collision(desired: Vector2, prev: Vector2) -> Vector2:
+	# 1. Clamp inside room walls (leaving room for corner furniture)
+	var p := Vector2(
+		clampf(desired.x, -ROOM_BOUND_X, ROOM_BOUND_X),
+		clampf(desired.y, -ROOM_BOUND_Z, ROOM_BOUND_Z)
+	)
+	# 2. Smooth sliding around the 9-foot table exclusion box
+	if absf(p.x) < TABLE_BLOCK_X and absf(p.y) < TABLE_BLOCK_Z:
+		# Try sliding along X only or Z only first
+		var slide_x := Vector2(p.x, prev.y)
+		var slide_z := Vector2(prev.x, p.y)
+		var ok_x: bool = not (absf(slide_x.x) < TABLE_BLOCK_X and absf(slide_x.y) < TABLE_BLOCK_Z)
+		var ok_z: bool = not (absf(slide_z.x) < TABLE_BLOCK_X and absf(slide_z.y) < TABLE_BLOCK_Z)
+		if ok_x and not ok_z:
+			return slide_x
+		elif ok_z and not ok_x:
+			return slide_z
+		# Push out along shallowest penetration axis
+		var pen_x: float = TABLE_BLOCK_X - absf(p.x)
+		var pen_z: float = TABLE_BLOCK_Z - absf(p.y)
+		if pen_x < pen_z:
+			p.x = TABLE_BLOCK_X * (1.0 if p.x >= 0.0 else -1.0)
+		else:
+			p.y = TABLE_BLOCK_Z * (1.0 if p.y >= 0.0 else -1.0)
+	return p
+
+func _process_orbit_keys(delta: float) -> void:
+	var rot: float = 0.0
+	if Input.is_key_pressed(KEY_A):
+		rot -= 1.0
+	if Input.is_key_pressed(KEY_D):
+		rot += 1.0
+	var tilt: float = 0.0
+	if Input.is_key_pressed(KEY_W):
+		tilt += 1.0
+	if Input.is_key_pressed(KEY_S):
+		tilt -= 1.0
+	_orbit_yaw += rot * 1.35 * delta
+	_orbit_pitch = clampf(_orbit_pitch + tilt * 0.9 * delta, 0.24, 1.05)
+
+func _process_spin_keys(delta: float) -> void:
+	if _hud.is_any_modal_open():
+		return
+	var s_in := Vector2.ZERO
+	if Input.is_key_pressed(KEY_UP):
+		s_in.y += 1.0
+	if Input.is_key_pressed(KEY_DOWN):
+		s_in.y -= 1.0
+	if Input.is_key_pressed(KEY_RIGHT):
+		s_in.x += 1.0
+	if Input.is_key_pressed(KEY_LEFT):
+		s_in.x -= 1.0
+	if s_in.length_squared() > 0.0:
+		var nv := _english_xy + s_in.normalized() * delta * 1.15
+		if nv.length() > SpinWidget.MAX_SPIN_R:
+			nv = nv.normalized() * SpinWidget.MAX_SPIN_R
+		_english_xy = nv
+		_hud.set_spin_value(_english_xy)
+
+func _update_gaze_ball_placement() -> void:
+	var hit := _raycast_table_plane(_get_aim_screen_pos())
+	if hit.x < 900.0:
+		var clamped := _physics.clamp_placement_to_table(hit, _rules.behind_head_string)
+		_physics.balls[0].pos = clamped
+		_sync_ball_visuals()
+		var ok := _physics.is_valid_ball_placement(clamped, 0, _rules.behind_head_string)
+		_placement_ring.position = Vector3(clamped.x, 0.004, clamped.y)
+		_placement_ring_mat.albedo_color = Color(0.28, 0.96, 0.54, 0.85) if ok else Color(1.0, 0.28, 0.25, 0.9)
+		_fp_hands.update_ball_in_hand(clamped, _walk_pos)
+
+func _step_ai(delta: float) -> void:
+	# If AI is stunned or KO'd in Brawl mode, pause its turn!
+	if _brawl_mode and _p2_model.is_stunned_or_ko():
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		return
+
+	# In Brawl mode, if player rushes close during AI's turn, AI aggressively counter-attacks!
+	if _brawl_mode and _ai_attack_cd <= 0.0:
+		var dist_p := _p2_model.world_pos.distance_to(_walk_pos)
+		if dist_p < 2.05:
+			_cue_stick.visible = false
+			_aim_guide.visible = false
+			if dist_p < 1.85:
+				_perform_ai_melee_attack()
+			else:
+				_p2_model.trigger_cue_swing(_walk_pos)
+				_throw_billiard_ball(false)
+			_ai_stage = 1
+			_ai_timer = 0.45
+			return
+
+	if _ai_stage == 1:
+		_ai_timer -= delta
+		if _ai_timer <= 0.0:
+			if _rules.ball_in_hand:
+				var pos := PoolAI.choose_ball_in_hand_position(_physics, _rules, _rules.current_player)
+				_physics.balls[0].pos = pos
+				_sync_ball_visuals()
+			_ai_pending_shot = PoolAI.compute_shot(_physics, _rules, _rules.current_player, _ai_difficulty)
+			_aim_dir = _ai_pending_shot["dir"]
+			_english_xy = _ai_pending_shot["english"]
+			var cp: int = _ai_pending_shot["called_pocket"]
+			if _rules.is_player_on_eight(_physics, _rules.current_player) and cp != -1:
+				_rules.called_pocket = cp
+				_table.set_pocket_indicators(cp, true)
+				var pnames := PoolConstants.get_pocket_names_ru()
+				_hud.show_toast("ИИ ЗАКАЗЫВАЕТ 8-КУ", pnames[cp], false, 2.4)
+			# Walk AI character smoothly around the pool table to the shot spot!
+			var cue_pos := _physics.balls[0].pos
+			var stand_pos := cue_pos - _aim_dir * 0.94
+			_p2_model.walk_to(stand_pos)
+			_ai_stage = 2
+			_hud.update_status("ХОД СОПЕРНИКА", "%s обходит стол к позиции удара..." % _get_p2_name())
+	elif _ai_stage == 2:
+		# Wait for AI human character to finish walking around the table
+		if not _p2_model.is_walking():
+			_cue_stick.visible = true
+			_aim_guide.visible = true
+			_ai_stage = 3
+			_ai_timer = 1.15
+			_hud.update_status("ХОД СОПЕРНИКА", "%s наклоняется к кию и целится..." % _get_p2_name())
+	elif _ai_stage == 3:
+		_ai_timer -= delta
+		var target_p: float = _ai_pending_shot["power"]
+		var frac: float = clampf(1.0 - _ai_timer / 1.15, 0.0, 1.0)
+		# Realistic feathering practice stroke followed by smooth pullback
+		var anim_power: float = sin(frac * PI * 3.0) * 0.14 if frac < 0.45 else target_p * ease((frac - 0.45) / 0.55, -1.5)
+		_shot_power = maxf(0.0, anim_power)
+		_hud.update_power(_shot_power)
+		_p2_model.set_aiming_pose(_physics.balls[0].pos, _aim_dir, _shot_power)
+		_update_aiming_visuals()
+		if _ai_timer <= 0.0:
+			_ai_stage = 0
+			_p2_model.trigger_strike()
+			_execute_shot(_aim_dir, target_p, _english_xy)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_H and not _hud.is_lan_lobby_open():
+				_hud.toggle_rules()
+				_update_mouse_capture()
+				return
+			if _hud.is_any_modal_open():
+				if ke.keycode == KEY_ESCAPE:
+					if _hud.is_rules_open():
+						_hud.toggle_rules()
+					elif _hud.is_lan_lobby_open():
+						_hud.show_lan_lobby(false)
+						_on_lan_lobby_closed()
+					elif _hud.is_pause_open():
+						_hud.show_pause(false)
+					_update_mouse_capture()
+				return
+			if ke.keycode == KEY_TAB or ke.keycode == KEY_ALT:
+				if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+					_cursor_unlocked_manually = not _cursor_unlocked_manually
+					_update_mouse_capture()
+				return
+			if ke.keycode == KEY_ESCAPE:
+				if _charging_drag or _charging_space:
+					_cancel_charge()
+				elif _in_shot_stance:
+					_exit_shot_stance()
+				else:
+					_hud.show_pause(true)
+					_update_mouse_capture()
+				return
+			if ke.keycode == KEY_C:
+				_cycle_camera()
+				return
+			if ke.keycode == KEY_BACKSPACE and _phase == PoolConstants.GamePhase.AIMING:
+				_english_xy = Vector2.ZERO
+				_hud.reset_spin_widget()
+				return
+			if ke.keycode == KEY_R and _phase == PoolConstants.GamePhase.AIMING and _can_reposition_cue:
+				_in_shot_stance = false
+				_cancel_charge()
+				_rules.ball_in_hand = true
+				_enter_turn_phase()
+				return
+			if ke.keycode == KEY_F and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+				if _in_shot_stance:
+					_exit_shot_stance()
+				_trigger_player_brawl_swing()
+				return
+			if ke.keycode == KEY_G and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+				if _in_shot_stance:
+					_exit_shot_stance()
+				_throw_chalk_cube(true)
+				return
+			if ke.keycode == KEY_T and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+				if _in_shot_stance:
+					_exit_shot_stance()
+				_handle_player_ball_grab_or_throw()
+				return
+			if ke.keycode == KEY_E and _phase == PoolConstants.GamePhase.AIMING and _camera_mode == PoolConstants.CameraMode.WALK_3D:
+				if _in_shot_stance:
+					_exit_shot_stance()
+				else:
+					_enter_shot_stance()
+				return
+			# Keys 1..6 call pockets directly!
+			if _phase == PoolConstants.GamePhase.AIMING and ke.keycode >= KEY_1 and ke.keycode <= KEY_6:
+				_call_pocket(int(ke.keycode - KEY_1))
+				return
+			# Key Q calls whichever pocket you're looking at in 3D!
+			if ke.keycode == KEY_Q and _phase == PoolConstants.GamePhase.AIMING and not _rules.is_break_shot:
+				var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
+				var p_idx := _find_pocket_at_point(gaze_pt)
+				if p_idx != -1:
+					_call_pocket(p_idx)
+				return
+			if ke.keycode == KEY_SPACE and _phase == PoolConstants.GamePhase.AIMING:
+				if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
+					_enter_shot_stance()
+					return
+				if _check_eight_ball_pocket_required():
+					return
+				_charging_space = true
+				_space_dir = 1.0
+				_shot_power = 0.05
+				return
+		elif not ke.pressed:
+			if ke.keycode == KEY_SPACE and _charging_space and _phase == PoolConstants.GamePhase.AIMING:
+				_charging_space = false
+				if _shot_power > 0.04:
+					_execute_shot(_aim_dir, _shot_power, _english_xy)
+				else:
+					_cancel_charge()
+				return
+
+	if _hud.is_any_modal_open() or _phase == PoolConstants.GamePhase.MENU:
+		return
+
+	# If cursor was manually unlocked in Walk mode, clicking the 3D scene recaptures it!
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D and _cursor_unlocked_manually:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				_cursor_unlocked_manually = false
+				_update_mouse_capture()
+		return
+
+	# Mouse wheel adjusts height in Shot Stance or zoom in Orbit 3D
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed:
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				if _in_shot_stance:
+					_stance_height = clampf(_stance_height - 0.05, 0.16, 0.68)
+				elif _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+					_orbit_dist = clampf(_orbit_dist - 0.16, 1.55, 3.65)
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				if _in_shot_stance:
+					_stance_height = clampf(_stance_height + 0.05, 0.16, 0.68)
+				elif _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+					_orbit_dist = clampf(_orbit_dist + 0.16, 1.55, 3.65)
+
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		_handle_walk_3d_input(event)
+	else:
+		_handle_orbit_3d_input(event)
+
+func _handle_walk_3d_input(event: InputEvent) -> void:
+	# 1. Free-look walking around the billiards hall (in ANY phase when not in shot stance!)
+	if not _in_shot_stance:
+		if event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			_walk_yaw -= mm.relative.x * 0.0026
+			_walk_pitch = clampf(_walk_pitch - mm.relative.y * 0.0024, -1.22, 0.65)
+		elif event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_RIGHT and _brawl_mode:
+				_player_blocking = mb.pressed
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				if _phase == PoolConstants.GamePhase.PLACE_CUE_BALL:
+					var hit := _raycast_table_plane(_get_aim_screen_pos())
+					if hit.x < 900.0:
+						var clamped := _physics.clamp_placement_to_table(hit, _rules.behind_head_string)
+						if _physics.is_valid_ball_placement(clamped, 0, _rules.behind_head_string):
+							_physics.balls[0].pos = clamped
+							_rules.ball_in_hand = false
+							_sync_ball_visuals()
+							if _lan_mode:
+								_net.send_place_cue(clamped)
+							# Smoothly lean straight into break/shot stance after placing!
+							_enter_aiming_phase(true)
+				elif _brawl_mode and _held_ball_id != -1:
+					_throw_billiard_ball(true)
+				elif _brawl_mode and (_phase == PoolConstants.GamePhase.AI_THINKING or _phase == PoolConstants.GamePhase.SIMULATING or _is_looking_at_ai(2.4)):
+					_trigger_player_brawl_swing()
+				elif _phase == PoolConstants.GamePhase.AIMING:
+					# If looking right at a pocket on the 8-ball, call it; otherwise lean into shot stance!
+					var gaze := _raycast_table_plane(_get_aim_screen_pos())
+					var p_idx := _find_pocket_at_point(gaze)
+					if p_idx != -1 and _rules.is_player_on_eight(_physics, _rules.current_player) and _rules.called_pocket == -1:
+						_call_pocket(p_idx)
+					else:
+						_enter_shot_stance()
+		return
+
+	# 2. Inside 3D Shot Stance (looking right down the cue stick!)
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _charging_drag:
+			# Pull mouse backward (downward) to draw the cue stick back; push forward to reduce power
+			_drag_pull_accum = clampf(_drag_pull_accum + mm.relative.y, 0.0, 240.0)
+			_shot_power = clampf(_drag_pull_accum / 220.0, 0.0, 1.0)
+			_hud.update_power(_shot_power)
+			return
+		var sens: float = 0.00075 if Input.is_key_pressed(KEY_SHIFT) else 0.0028
+		_aim_dir = _aim_dir.rotated(mm.relative.x * sens).normalized()
+		# Subtle vertical mouse adjusts stance eye elevation (low cue-line to higher table overview)
+		_stance_height = clampf(_stance_height + mm.relative.y * 0.0008, 0.16, 0.68)
+
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			if _charging_drag or _charging_space:
+				_cancel_charge()
+			else:
+				_exit_shot_stance()
+			return
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				if _check_eight_ball_pocket_required():
+					return
+				_charging_drag = true
+				_drag_pull_accum = 0.0
+				_shot_power = 0.0
+				_hud.update_power(0.0)
+			else:
+				if _charging_drag:
+					_charging_drag = false
+					if _shot_power > 0.035:
+						_execute_shot(_aim_dir, _shot_power, _english_xy)
+					else:
+						_cancel_charge()
+
+func _handle_orbit_3d_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed and (_charging_drag or _charging_space):
+				_cancel_charge()
+				return
+			_orbit_dragging = mb.pressed
+			return
+
+	if event is InputEventMouseMotion and _orbit_dragging:
+		var mm := event as InputEventMouseMotion
+		_orbit_yaw -= mm.relative.x * 0.0055
+		_orbit_pitch = clampf(_orbit_pitch + mm.relative.y * 0.0045, 0.22, 1.08)
+		return
+
+	if _phase == PoolConstants.GamePhase.PLACE_CUE_BALL:
+		if event is InputEventMouseMotion:
+			var hit := _raycast_table_plane(event.position)
+			if hit.x < 900.0:
+				var clamped := _physics.clamp_placement_to_table(hit, _rules.behind_head_string)
+				_physics.balls[0].pos = clamped
+				_sync_ball_visuals()
+				var ok := _physics.is_valid_ball_placement(clamped, 0, _rules.behind_head_string)
+				_placement_ring.position = Vector3(clamped.x, 0.004, clamped.y)
+				_placement_ring_mat.albedo_color = Color(0.28, 0.96, 0.54, 0.85) if ok else Color(1.0, 0.28, 0.25, 0.9)
+		elif event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				var hit := _raycast_table_plane(mb.position)
+				if hit.x < 900.0:
+					var clamped := _physics.clamp_placement_to_table(hit, _rules.behind_head_string)
+					if _physics.is_valid_ball_placement(clamped, 0, _rules.behind_head_string):
+						_physics.balls[0].pos = clamped
+						_rules.ball_in_hand = false
+						_sync_ball_visuals()
+						if _lan_mode:
+							_net.send_place_cue(clamped)
+						_enter_aiming_phase(false)
+		return
+
+	if _phase != PoolConstants.GamePhase.AIMING:
+		return
+
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _charging_drag:
+			var cue_pos := _physics.balls[0].pos
+			var s0 := _camera.unproject_position(Vector3(cue_pos.x, PoolConstants.BALL_RADIUS, cue_pos.y))
+			var s1 := _camera.unproject_position(Vector3(cue_pos.x + _aim_dir.x * 0.4, PoolConstants.BALL_RADIUS, cue_pos.y + _aim_dir.y * 0.4))
+			var aim_screen := (s1 - s0)
+			var pull_px: float = 0.0
+			if aim_screen.length() > 4.0:
+				pull_px = (mm.position - _drag_start_screen).dot(-aim_screen.normalized())
+			else:
+				pull_px = mm.position.y - _drag_start_screen.y
+			_shot_power = clampf(pull_px / 220.0, 0.0, 1.0)
+			_hud.update_power(_shot_power)
+			return
+
+		var hit_table := _raycast_table_plane(mm.position)
+		_hovered_pocket = _find_pocket_at_point(hit_table)
+		if _rules.is_player_on_eight(_physics, _rules.current_player):
+			_table.set_pocket_indicators(_rules.called_pocket, true, _hovered_pocket)
+
+		if Input.is_key_pressed(KEY_SHIFT):
+			_aim_dir = _aim_dir.rotated(mm.relative.x * 0.0009).normalized()
+		elif hit_table.x < 900.0:
+			var diff: Vector2 = hit_table - _physics.balls[0].pos
+			if diff.length() > 0.015:
+				_aim_dir = diff.normalized()
+
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				var hit_table := _raycast_table_plane(mb.position)
+				var p_click := _find_pocket_at_point(hit_table)
+				if p_click != -1 and not _rules.is_break_shot:
+					_call_pocket(p_click)
+					return
+				if _check_eight_ball_pocket_required():
+					return
+				_charging_drag = true
+				_drag_start_screen = mb.position
+				_shot_power = 0.0
+				_hud.update_power(0.0)
+			else:
+				if _charging_drag:
+					_charging_drag = false
+					if _shot_power > 0.035:
+						_execute_shot(_aim_dir, _shot_power, _english_xy)
+					else:
+						_cancel_charge()
+
+func _check_eight_ball_pocket_required() -> bool:
+	if _rules.is_player_on_eight(_physics, _rules.current_player) and _rules.called_pocket == -1:
+		_hud.show_toast("ЗАКАЖИТЕ ЛУЗУ ДЛЯ 8-КИ!", "Нажмите клавиши 1–6 (или Q, глядя на лузу).", true, 2.8)
+		_sound.play_event("foul", 0.5)
+		return true
+	return false
+
+func _call_pocket(pocket_idx: int) -> void:
+	_rules.called_pocket = pocket_idx
+	_rules.manual_pocket_call = not _rules.is_player_on_eight(_physics, _rules.current_player)
+	var pnames := PoolConstants.get_pocket_names_ru()
+	_hud.show_toast("ЗАКАЗАНА ЛУЗА #" + str(pocket_idx + 1), pnames[pocket_idx], false, 1.8)
+	_refresh_aim_status_and_pockets()
+	if _lan_mode:
+		_net.send_call_pocket(pocket_idx, _rules.manual_pocket_call)
+
+func _cancel_charge() -> void:
+	_charging_drag = false
+	_charging_space = false
+	_drag_pull_accum = 0.0
+	_shot_power = 0.0
+	_hud.update_power(0.0)
+
+func _execute_shot(dir: Vector2, power_01: float, english: Vector2) -> void:
+	_phase = PoolConstants.GamePhase.SIMULATING
+	_can_reposition_cue = false
+	_charging_drag = false
+	_charging_space = false
+	_drag_pull_accum = 0.0
+	_aim_guide.visible = false
+	_hud.update_power(0.0)
+	_hud.update_status("УДАР ВЫПОЛНЕН", "Ждём остановки шаров...")
+
+	# Stand smoothly back up in Walk mode so you can walk around and watch the balls roll!
+	if _camera_mode == PoolConstants.CameraMode.WALK_3D and _in_shot_stance:
+		_in_shot_stance = false
+		var cue := _physics.balls[0]
+		_walk_pos = _resolve_walk_collision(cue.pos - dir * 0.95, _walk_pos)
+		var to_center := Vector2.ZERO - _walk_pos
+		if to_center.length() > 0.05:
+			_walk_yaw = atan2(-to_center.x, -to_center.y)
+			_walk_pitch = -0.32
+		_hud.set_action_prompt("WASD — можете свободно ходить вокруг стола, пока катятся шары")
+		_update_mouse_capture()
+
+	# In LAN client mode, delegate authoritative physics execution to the Host!
+	if _is_lan_client():
+		_cue_stick.trigger_strike_animation(power_01)
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			_fp_hands.trigger_strike_animation(power_01)
+		else:
+			_p2_model.trigger_strike()
+		_net.send_shot_request(dir, power_01, english)
+		return
+
+	_rules.prepare_shot(_physics)
+	_cue_stick.trigger_strike_animation(power_01)
+	if not _is_current_turn_ai():
+		if _lan_mode and _rules.current_player == 1:
+			_p2_model.trigger_strike()
+		elif _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			_fp_hands.trigger_strike_animation(power_01)
+		else:
+			var shooter_m := _p1_model if _rules.current_player == 0 else _p2_model
+			shooter_m.trigger_strike()
+	_net_sim_sync_accum = 0.0
+	_net_audio_batch.clear()
+	_physics.apply_cue_strike(dir, power_01, english)
+	_drain_audio_events()
+	if _is_lan_host():
+		_net.send_shot_started(_rules.current_player, dir, power_01, english)
+		_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
+		_net_audio_batch = []
+
+func _on_shot_settled() -> void:
+	_english_xy = Vector2.ZERO
+	_hud.reset_spin_widget()
+	_table.set_pocket_indicators(-1, false)
+
+	var outcome := _rules.evaluate_shot(_physics, _get_p1_name(), _get_p2_name())
+	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+
+	var status: String = outcome["status"]
+	if _is_lan_host():
+		_net.send_turn_outcome(
+			_build_full_snapshot(),
+			str(outcome["message"]),
+			str(outcome["sub_message"]),
+			bool(outcome["foul"]),
+			status,
+			int(outcome["winner"])
+		)
+
+	if status == "win" or status == "loss":
+		_phase = PoolConstants.GamePhase.GAME_OVER
+		_in_shot_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_hud.set_action_prompt("")
+		_sound.play_event("win" if status == "win" else "foul", 1.0)
+		if outcome["winner"] == 0:
+			_p1_model.trigger_celebrate()
+		elif outcome["winner"] == 1:
+			_p2_model.trigger_celebrate()
+		_hud.show_gameover(outcome["message"], outcome["sub_message"])
+		_update_character_visibility()
+		_update_mouse_capture()
+		return
+
+	if status == "decision":
+		_phase = PoolConstants.GamePhase.DECISION
+		_in_shot_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_hud.set_action_prompt("")
+		if outcome["foul"]:
+			_sound.play_event("foul", 0.85)
+		if _vs_ai and _rules.decision_player == 1:
+			var choice := PoolAI.choose_decision(_rules.pending_decision)
+			var msg := _rules.resolve_decision(choice, _physics)
+			_sync_ball_visuals()
+			_hud.show_toast("РЕШЕНИЕ ИИ", msg, false, 3.0)
+			_enter_turn_phase()
+		elif _lan_mode and _rules.decision_player != _net.local_player_idx:
+			var dec_name := _get_p1_name() if _rules.decision_player == 0 else _get_p2_name()
+			_hud.update_status("РЕШЕНИЕ СОПЕРНИКА", "%s выбирает действие по правилам WPA..." % dec_name)
+			_hud.show_toast(outcome["message"], outcome["sub_message"], outcome["foul"], 3.4)
+			_update_mouse_capture()
+		else:
+			_hud.show_decision(_rules.pending_decision, outcome["sub_message"])
+			_update_mouse_capture()
+		return
+
+	if outcome["foul"]:
+		_sound.play_event("foul", 0.85)
+	_hud.show_toast(outcome["message"], outcome["sub_message"], outcome["foul"], 3.4)
+	_enter_turn_phase()
+
+func _on_decision_chosen(choice: String) -> void:
+	if _is_lan_client():
+		_net.send_decision_request(choice)
+		_hud.update_status("ОЖИДАНИЕ ХОСТА", "Применяем выбранное решение...")
+		return
+	var msg := _rules.resolve_decision(choice, _physics)
+	_sync_ball_visuals()
+	_hud.show_toast("ПРАВИЛА WPA", msg, false, 3.0)
+	if _is_lan_host():
+		_net.send_rack_sync(_build_full_snapshot("ПРАВИЛА WPA", msg))
+	_enter_turn_phase()
+
+func _update_aiming_visuals() -> void:
+	var cue := _physics.balls[0]
+	_cue_stick.update_pose(cue.pos, _aim_dir, _shot_power, _english_xy)
+
+	if not _is_current_turn_ai():
+		if _camera_mode == PoolConstants.CameraMode.WALK_3D and _in_shot_stance:
+			_fp_hands.update_aim_hands(cue.pos, _aim_dir, _shot_power, _english_xy)
+		elif _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+			_fp_hands.hide_all()
+			var active_m := _p1_model if _rules.current_player == 0 else _p2_model
+			active_m.set_aiming_pose(cue.pos, _aim_dir, _shot_power)
+
+	var preview := _physics.compute_aim_preview(cue.pos, _aim_dir, _english_xy)
+	var hit_id: int = preview["hit_ball_id"]
+	var is_legal: bool = true
+	var hit_pos := Vector2.ZERO
+	if hit_id != -1:
+		is_legal = _rules.is_legal_first_target(_physics, _rules.current_player, hit_id)
+		hit_pos = _physics.balls[hit_id].pos
+	_aim_guide.update_guide(cue.pos, _aim_dir, preview, is_legal, hit_pos)
+
+func _update_character_visibility() -> void:
+	if _phase == PoolConstants.GamePhase.MENU or _phase == PoolConstants.GamePhase.GAME_OVER or _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+		_p1_model.visible = true
+		_p2_model.visible = true
+		return
+	# In First-Person WALK_3D mode: hide the local human controlling the camera, show opponent/AI!
+	if _lan_mode:
+		_p1_model.visible = (_net.local_player_idx == 1)
+		_p2_model.visible = (_net.local_player_idx == 0)
+	elif _vs_ai:
+		_p1_model.visible = false
+		_p2_model.visible = true
+	else:
+		_p1_model.visible = (_rules.current_player == 1)
+		_p2_model.visible = (_rules.current_player == 0)
+
+func _sync_ball_visuals() -> void:
+	var r: float = PoolConstants.BALL_RADIUS
+	for i in range(16):
+		var b := _physics.balls[i]
+		var mi := _ball_meshes[i]
+		var sh := _ball_shadows[i]
+		if b.pocketed:
+			mi.visible = false
+			sh.visible = false
+			continue
+		mi.visible = true
+		mi.position = Vector3(b.pos.x, r + b.height, b.pos.y)
+		mi.quaternion = b.quat
+
+		if b.dropping:
+			sh.visible = false
+		else:
+			sh.visible = true
+			var hop_scale: float = 1.0 + clampf(b.height * 5.0, 0.0, 0.45)
+			sh.scale = Vector3(hop_scale, 1.0, hop_scale)
+			sh.position = Vector3(b.pos.x + 0.004, 0.0014, b.pos.y + 0.004)
+
+func _drain_audio_events() -> void:
+	for ev in _physics.pending_audio_events:
+		var ev_type: String = str(ev["type"])
+		var ev_int: float = float(ev["intensity"])
+		_sound.play_event(ev_type, ev_int)
+		if _is_lan_host():
+			# Keep loudest event per sound type in each 33ms snapshot batch (stays well under UDP MTU)
+			var merged: bool = false
+			for existing in _net_audio_batch:
+				if existing["t"] == ev_type:
+					existing["i"] = maxf(float(existing["i"]), ev_int)
+					merged = true
+					break
+			if not merged:
+				_net_audio_batch.append({"t": ev_type, "i": ev_int})
+	_physics.pending_audio_events.clear()
+
+func _get_aim_screen_pos() -> Vector2:
+	return get_viewport().get_visible_rect().size * 0.5
+
+func _raycast_table_plane(screen_pos: Vector2) -> Vector2:
+	var ray_orig := _camera.project_ray_origin(screen_pos)
+	var ray_dir := _camera.project_ray_normal(screen_pos)
+	if absf(ray_dir.y) < 0.0001:
+		return Vector2(999.0, 999.0)
+	var plane_y: float = PoolConstants.BALL_RADIUS
+	var t: float = (plane_y - ray_orig.y) / ray_dir.y
+	if t < 0.0:
+		return Vector2(999.0, 999.0)
+	var p := ray_orig + ray_dir * t
+	return Vector2(p.x, p.z)
+
+func _find_pocket_at_point(pt: Vector2) -> int:
+	if pt.x > 900.0:
+		return -1
+	var centers := PoolConstants.get_pocket_centers()
+	for i in range(centers.size()):
+		if pt.distance_to(centers[i]) < 0.14:
+			return i
+	return -1
+
+func _cycle_camera() -> void:
+	_camera_mode = (_camera_mode + 1) % 2
+	_cursor_unlocked_manually = false
+	if _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
+		_in_shot_stance = false
+		_fp_hands.hide_all()
+		if _phase == PoolConstants.GamePhase.AIMING:
+			_cue_stick.visible = true
+			_aim_guide.visible = true
+	else:
+		if _phase == PoolConstants.GamePhase.AIMING and not _in_shot_stance:
+			_cue_stick.visible = false
+			_aim_guide.visible = false
+			_fp_hands.hide_all()
+	_update_character_visibility()
+	_hud.update_camera_label(_camera_mode)
+	_refresh_aim_status_and_pockets()
+	_update_mouse_capture()
+
+func _cycle_felt() -> void:
+	_felt_theme = (_felt_theme + 1) % 3
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+	if _lan_mode and _net.is_in_match:
+		_net.send_felt_theme(_felt_theme)
+
+func _update_camera(delta: float) -> void:
+	var target_pos: Vector3
+	var target_quat: Quaternion
+	var target_fov: float = 56.0
+	var smooth_speed: float = 10.0
+
+	if _phase == PoolConstants.GamePhase.MENU:
+		# Eye-level cinematic walk-around orbit inside the 3D billiards hall on menu!
+		var t: float = Time.get_ticks_msec() * 0.00024
+		target_pos = Vector3(sin(t) * 2.35, 0.88, cos(t) * 1.95)
+		var look_xform := Transform3D(Basis(), target_pos).looking_at(Vector3(0.0, 0.02, 0.0), Vector3.UP)
+		target_quat = look_xform.basis.get_rotation_quaternion()
+		target_fov = 52.0
+		smooth_speed = 4.0
+	elif _camera_mode == PoolConstants.CameraMode.WALK_3D:
+		if _in_shot_stance:
+			# Real 3D cue stance right behind the cue ball looking down the shaft!
+			var cue_p := _physics.balls[0].pos
+			var d := _aim_dir.normalized()
+			var dist := _stance_dist + _shot_power * 0.08
+			var cam_xz := cue_p - d * dist
+			# Keep camera comfortably inside the room walls
+			cam_xz.x = clampf(cam_xz.x, -ROOM_BOUND_X, ROOM_BOUND_X)
+			cam_xz.y = clampf(cam_xz.y, -ROOM_BOUND_Z, ROOM_BOUND_Z)
+			target_pos = Vector3(cam_xz.x, _stance_height, cam_xz.y)
+			var look_pt := Vector3(cue_p.x + d.x * 0.72, PoolConstants.BALL_RADIUS, cue_p.y + d.y * 0.72)
+			var look_xform := Transform3D(Basis(), target_pos).looking_at(look_pt, Vector3.UP)
+			target_quat = look_xform.basis.get_rotation_quaternion()
+			target_fov = 48.0
+			smooth_speed = 11.0
+		else:
+			# Standing first-person walk around the table!
+			target_pos = Vector3(_walk_pos.x, WALK_EYE_Y, _walk_pos.y)
+			var basis_yaw := Basis(Vector3.UP, _walk_yaw)
+			var basis_pitch := Basis(Vector3.RIGHT, _walk_pitch)
+			target_quat = (basis_yaw * basis_pitch).get_rotation_quaternion()
+			target_fov = 60.0
+			smooth_speed = 16.0
+	else:
+		# Free 3D Orbit around the table (always angled 3D, never flat top-down!)
+		var horiz: float = _orbit_dist * cos(_orbit_pitch)
+		var vert: float = _orbit_dist * sin(_orbit_pitch)
+		target_pos = Vector3(sin(_orbit_yaw) * horiz, vert, cos(_orbit_yaw) * horiz)
+		var look_xform := Transform3D(Basis(), target_pos).looking_at(Vector3(0.0, 0.02, 0.0), Vector3.UP)
+		target_quat = look_xform.basis.get_rotation_quaternion()
+		target_fov = 48.0
+		smooth_speed = 9.0
+
+	var w: float = clampf(delta * smooth_speed, 0.0, 1.0)
+	_camera.position = _camera.position.lerp(target_pos, w)
+	if _cam_shake > 0.01:
+		var sh: float = _cam_shake * 0.055
+		_camera.position += Vector3(randf_range(-sh, sh), randf_range(-sh, sh), randf_range(-sh, sh))
+	_camera.quaternion = _camera.quaternion.slerp(target_quat, w)
+	if _player_dizzy_timer > 0.01:
+		var t_diz := Time.get_ticks_msec() * 0.012
+		var roll_amp: float = clampf(_player_dizzy_timer, 0.0, 1.0) * 0.14
+		_camera.rotation.z += sin(t_diz) * roll_amp
+	_camera.fov = lerpf(_camera.fov, target_fov, w)
+
+# ==============================================================================
+# BRAWL MODE ("БАРНЫЙ ХАОС: ДРАКА КИЯМИ И ШАРАМИ — БЕЗ HP!")
+# ==============================================================================
+
+func _init_brawl_materials() -> void:
+	_chalk_mat = StandardMaterial3D.new()
+	_chalk_mat.albedo_color = Color(0.18, 0.52, 0.88)
+	_chalk_mat.roughness = 0.85
+
+	_dust_mat = StandardMaterial3D.new()
+	_dust_mat.albedo_color = Color(0.42, 0.78, 1.0, 0.72)
+	_dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+func _clear_brawl_projectiles() -> void:
+	for pr in _chalk_projectiles:
+		if is_instance_valid(pr["node"]):
+			(pr["node"] as Node).queue_free()
+	_chalk_projectiles.clear()
+	for tb in _thrown_balls:
+		if tb["from_table"]:
+			_return_thrown_table_ball(int(tb["ball_id"]), Vector2(0.0, 0.0), false)
+		if is_instance_valid(tb["node"]):
+			(tb["node"] as Node).queue_free()
+	_thrown_balls.clear()
+	for dp in _dust_puffs:
+		if is_instance_valid(dp["node"]):
+			(dp["node"] as Node).queue_free()
+	_dust_puffs.clear()
+
+func _release_held_ball_back_to_table() -> void:
+	if _held_ball_id != -1:
+		if _held_ball_from_table:
+			_return_thrown_table_ball(_held_ball_id, Vector2.ZERO, false)
+		_held_ball_id = -1
+		_held_ball_from_table = false
+		_fp_hands.set_held_brawl_ball(-1)
+
+func _return_thrown_table_ball(ball_id: int, landing_xz: Vector2, try_landing: bool) -> void:
+	if ball_id < 0 or ball_id >= _physics.balls.size():
+		return
+	var b := _physics.balls[ball_id]
+	b.pocketed = false
+	b.dropping = false
+	b.height = 0.0
+	b.reset_motion()
+	if try_landing and _physics.is_valid_ball_placement(landing_xz, ball_id, false):
+		b.pos = landing_xz
+	else:
+		b.pos = _physics.find_respot_position(ball_id)
+	_sync_ball_visuals()
+
+func _is_looking_at_ai(max_dist: float) -> bool:
+	var to_ai: Vector2 = _p2_model.world_pos - _walk_pos
+	var d: float = to_ai.length()
+	if d > max_dist or d < 0.01:
+		return false
+	var cam_fwd := -_camera.global_transform.basis.z
+	var fwd_2d := Vector2(cam_fwd.x, cam_fwd.z).normalized()
+	return fwd_2d.dot(to_ai / d) > 0.55
+
+func _handle_player_ball_grab_or_throw() -> void:
+	if _held_ball_id != -1:
+		_throw_billiard_ball(true)
+		return
+	if _player_throw_cd > 0.0:
+		return
+
+	# Try to grab the closest active ball under player's gaze on the table!
+	var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
+	var best_id: int = -1
+	var best_d: float = 0.42
+	if gaze_pt.x < 900.0 and gaze_pt.distance_to(_walk_pos) < 2.25:
+		for b in _physics.balls:
+			if b.pocketed or b.dropping:
+				continue
+			var d := b.pos.distance_to(gaze_pt)
+			if d < best_d:
+				best_d = d
+				best_id = b.id
+
+	# Fallback: nearest active ball within arm's reach of the player
+	if best_id == -1:
+		var reach_d: float = 1.65
+		for b in _physics.balls:
+			if b.pocketed or b.dropping:
+				continue
+			var d := b.pos.distance_to(_walk_pos)
+			if d < reach_d:
+				reach_d = d
+				best_id = b.id
+
+	if best_id != -1:
+		# Lift that REAL ball straight off the table into the player's left hand!
+		var b := _physics.balls[best_id]
+		b.pocketed = true
+		b.dropping = false
+		b.reset_motion()
+		_sync_ball_visuals()
+		_held_ball_id = best_id
+		_held_ball_from_table = true
+		_fp_hands.set_held_brawl_ball(best_id)
+		_sound.play_event("cue", 0.45)
+		_hud.show_toast("СХВАТИЛИ ШАР #%d СО СТОЛА!" % best_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть в ИИ!", false, 1.8)
+	else:
+		# Grab a spare numbered pool ball from pocket so you can throw from anywhere in the room!
+		var spare_id: int = randi_range(1, 15)
+		_held_ball_id = spare_id
+		_held_ball_from_table = false
+		_fp_hands.set_held_brawl_ball(spare_id)
+		_sound.play_event("cue", 0.4)
+		_hud.show_toast("ВЗЯЛИ ЗАПАСНОЙ ШАР #%d!" % spare_id, "Нажмите [T] или [ЛКМ], чтобы швырнуть!", false, 1.6)
+	_refresh_aim_status_and_pockets()
+
+func _throw_billiard_ball(from_player: bool) -> void:
+	if not _brawl_mode or _phase == PoolConstants.GamePhase.GAME_OVER:
+		return
+
+	var ball_id: int = 8
+	var from_table: bool = false
+	if from_player:
+		if _held_ball_id == -1:
+			return
+		ball_id = _held_ball_id
+		from_table = _held_ball_from_table
+		_held_ball_id = -1
+		_held_ball_from_table = false
+		_fp_hands.set_held_brawl_ball(-1)
+		_player_throw_cd = 0.45
+		_fp_hands.trigger_brawl_throw()
+		_refresh_aim_status_and_pockets()
+	else:
+		ball_id = randi_range(1, 15)
+		from_table = false
+
+	_sound.play_event("whoosh", 0.95)
+
+	var ball_node := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = PoolConstants.BALL_RADIUS * 1.12
+	sph.height = PoolConstants.BALL_DIAMETER * 1.12
+	sph.radial_segments = 24
+	sph.rings = 16
+	ball_node.mesh = sph
+	ball_node.material_override = BallTextureGen.get_ball_material(ball_id)
+	ball_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	add_child(ball_node)
+
+	var start_pos: Vector3
+	var launch_vel: Vector3
+	if from_player:
+		var fwd := -_camera.global_transform.basis.z.normalized()
+		start_pos = _camera.global_position + fwd * 0.40 + Vector3(0.0, -0.05, 0.0)
+		launch_vel = fwd * 12.6 + Vector3(0.0, 1.65, 0.0)
+	else:
+		start_pos = Vector3(_p2_model.world_pos.x, 0.68, _p2_model.world_pos.y)
+		var target_p := Vector3(_walk_pos.x, WALK_EYE_Y - 0.06, _walk_pos.y)
+		var diff := target_p - start_pos
+		var horiz_d := Vector2(diff.x, diff.z).length()
+		var flight_t: float = clampf(horiz_d / 9.2, 0.22, 0.72)
+		launch_vel = Vector3(diff.x / flight_t, (diff.y + 0.5 * 9.8 * flight_t * flight_t) / flight_t, diff.z / flight_t)
+
+	ball_node.position = start_pos
+	_thrown_balls.append({
+		"node": ball_node,
+		"vel": launch_vel,
+		"ball_id": ball_id,
+		"from_table": from_table,
+		"from_player": from_player,
+		"life": 3.2,
+		"bounces": 0,
+		"hit_target": false,
+	})
+
+func _trigger_player_brawl_swing() -> void:
+	if not _brawl_mode or _player_swing_cd > 0.0 or _phase == PoolConstants.GamePhase.GAME_OVER:
+		return
+	_player_swing_cd = 0.42
+	_player_blocking = false
+	_fp_hands.trigger_brawl_swing()
+	_sound.play_event("whoosh", 0.92)
+
+	var cam_fwd := -_camera.global_transform.basis.z
+	var fwd_2d := Vector2(cam_fwd.x, cam_fwd.z)
+	if fwd_2d.length() < 0.01:
+		fwd_2d = Vector2(-sin(_walk_yaw), -cos(_walk_yaw))
+	else:
+		fwd_2d = fwd_2d.normalized()
+
+	# 1. Check hit against AI human model (no HP: 1st hit stuns, 2nd quick hit knocks flat down!)
+	var to_ai: Vector2 = _p2_model.world_pos - _walk_pos
+	var dist_ai: float = to_ai.length()
+	if dist_ai < 2.28 and (dist_ai < 0.45 or fwd_2d.dot(to_ai / dist_ai) > 0.35):
+		_sound.play_event("bonk", 1.0)
+		_cam_shake = 0.55
+		var kdir: Vector2 = to_ai.normalized() if dist_ai > 0.05 else fwd_2d
+		_spawn_chalk_puff(Vector3(_p2_model.world_pos.x, 0.58, _p2_model.world_pos.y))
+		_ai_chasing_player = false
+		_ai_stagger_hits += 1
+		_ai_stagger_decay = 4.2
+
+		if _ai_stagger_hits >= 2:
+			_ai_stagger_hits = 0
+			_sound.play_event("ko", 0.85)
+			_p2_model.trigger_knockdown(kdir, 3.2)
+			_ai_harass_timer = 3.6
+			_hud.show_toast("НОКДАУН! СВАЛИЛИ БЕРСЕРКА С НОГ!", "У вас есть 3 секунды, чтобы спокойно ударить по шарам!", false, 2.5)
+		else:
+			_p2_model.apply_hit(kdir, 1.35)
+			_ai_harass_timer = 1.8
+			if _phase == PoolConstants.GamePhase.AI_THINKING:
+				_hud.show_toast("БАМ! СБИЛИ ПРИЦЕЛ ИИ!", "Ещё один удар кием или шаром — и он на полу!", false, 2.0)
+			else:
+				_hud.show_toast("ХРЯСЬ КИЕМ!", "Отбросили берсерка! Добейте вторым ударом!", false, 1.7)
+
+		if _phase == PoolConstants.GamePhase.AI_THINKING:
+			_cue_stick.visible = false
+			_aim_guide.visible = false
+			_ai_stage = 1
+			_ai_timer = 1.5
+		return
+
+	# 2. Check mischievous ball sweep on the pool table!
+	var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
+	if gaze_pt.x < 900.0 and gaze_pt.distance_to(_walk_pos) < 1.95:
+		var swept_any: bool = false
+		for b in _physics.balls:
+			if b.pocketed or b.dropping:
+				continue
+			if b.pos.distance_to(gaze_pt) < 0.25:
+				b.vel += (fwd_2d + Vector2(-fwd_2d.y, fwd_2d.x) * 0.45).normalized() * randf_range(1.6, 2.7)
+				swept_any = true
+		if swept_any:
+			_sound.play_event("ball", 0.9)
+			_hud.show_toast("САБОТАЖ НА СТОЛЕ!", "Вы разметали шары кием!", false, 1.8)
+			if _phase == PoolConstants.GamePhase.AIMING or _phase == PoolConstants.GamePhase.AI_THINKING:
+				_cue_stick.visible = false
+				_aim_guide.visible = false
+				_phase = PoolConstants.GamePhase.SIMULATING
+
+func _throw_chalk_cube(from_player: bool) -> void:
+	if not _brawl_mode or _phase == PoolConstants.GamePhase.GAME_OVER:
+		return
+	if from_player:
+		if _player_throw_cd > 0.0:
+			return
+		_player_throw_cd = 0.55
+		_fp_hands.trigger_brawl_throw()
+	_sound.play_event("whoosh", 0.55)
+
+	var cube := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.032, 0.032, 0.032)
+	cube.mesh = bm
+	cube.material_override = _chalk_mat
+	add_child(cube)
+
+	var start_pos: Vector3
+	var launch_vel: Vector3
+	if from_player:
+		var fwd := -_camera.global_transform.basis.z.normalized()
+		start_pos = _camera.global_position + fwd * 0.35 + Vector3(0.0, -0.06, 0.0)
+		launch_vel = fwd * 10.2 + Vector3(0.0, 1.4, 0.0)
+	else:
+		start_pos = Vector3(_p2_model.world_pos.x, 0.62, _p2_model.world_pos.y)
+		var target_p := Vector3(_walk_pos.x, WALK_EYE_Y - 0.08, _walk_pos.y)
+		var diff := target_p - start_pos
+		var horiz_d := Vector2(diff.x, diff.z).length()
+		var flight_t: float = clampf(horiz_d / 8.2, 0.22, 0.78)
+		launch_vel = Vector3(diff.x / flight_t, (diff.y + 0.5 * 9.8 * flight_t * flight_t) / flight_t, diff.z / flight_t)
+
+	cube.position = start_pos
+	_chalk_projectiles.append({
+		"node": cube,
+		"vel": launch_vel,
+		"from_player": from_player,
+		"life": 2.4,
+	})
+
+func _spawn_chalk_puff(pos: Vector3) -> void:
+	for _i in range(4):
+		var puff := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = randf_range(0.035, 0.065)
+		sm.height = sm.radius * 2.0
+		puff.mesh = sm
+		puff.material_override = _dust_mat
+		puff.position = pos + Vector3(randf_range(-0.06, 0.06), randf_range(-0.04, 0.06), randf_range(-0.06, 0.06))
+		add_child(puff)
+		_dust_puffs.append({
+			"node": puff,
+			"vel": Vector3(randf_range(-0.6, 0.6), randf_range(0.2, 0.9), randf_range(-0.6, 0.6)),
+			"life": 0.45,
+		})
+
+func _update_brawl_projectiles(delta: float) -> void:
+	# --- 1. Flying Blue Chalk Cubes ---
+	for i in range(_chalk_projectiles.size() - 1, -1, -1):
+		var pr := _chalk_projectiles[i]
+		var node: MeshInstance3D = pr["node"]
+		var vel: Vector3 = pr["vel"]
+		vel.y -= 9.8 * delta
+		pr["vel"] = vel
+		pr["life"] = float(pr["life"]) - delta
+		node.position += vel * delta
+		node.rotation += Vector3(9.0, 11.0, 7.0) * delta
+
+		var remove_it: bool = float(pr["life"]) <= 0.0
+		var p3: Vector3 = node.position
+
+		if not remove_it and pr["from_player"]:
+			var ai_center := Vector3(_p2_model.world_pos.x, 0.45, _p2_model.world_pos.y)
+			if Vector2(p3.x - ai_center.x, p3.z - ai_center.z).length() < 0.38 and p3.y > -0.65 and p3.y < 1.05:
+				_sound.play_event("bonk", 0.72)
+				_spawn_chalk_puff(p3)
+				_p2_model.apply_hit(Vector2(vel.x, vel.z), 1.25)
+				_ai_chasing_player = false
+				if _phase == PoolConstants.GamePhase.AI_THINKING:
+					_cue_stick.visible = false
+					_aim_guide.visible = false
+					_ai_stage = 1
+					_ai_timer = 1.3
+					_hud.show_toast("МЕЛОК В ЛОБ!", "Прицел берсерка сорван издалека!", false, 2.0)
+				remove_it = true
+		elif not remove_it and not pr["from_player"]:
+			if p3.distance_to(_camera.global_position) < 0.44:
+				_spawn_chalk_puff(p3)
+				if _player_blocking:
+					_sound.play_event("parry", 0.72)
+					_hud.show_toast("ОТБИЛИ МЕЛОК!", "Чёткий блок кием!", false, 1.4)
+				else:
+					_jolt_player(Vector2(vel.x, vel.z), 0.55, 0.45, "МЕЛОК ПРИЛЕТЕЛ В ЛИЦО!")
+				remove_it = true
+
+		if not remove_it and absf(p3.y - PoolConstants.BALL_RADIUS) < 0.055:
+			for b in _physics.balls:
+				if b.pocketed or b.dropping:
+					continue
+				if Vector2(p3.x, p3.z).distance_to(b.pos) < PoolConstants.BALL_RADIUS + 0.035:
+					b.vel += Vector2(vel.x, vel.z).normalized() * 1.15
+					_sound.play_event("ball", 0.5)
+					_spawn_chalk_puff(p3)
+					remove_it = true
+					break
+
+		if not remove_it:
+			var over_table: bool = absf(p3.x) < 1.45 and absf(p3.z) < 0.82
+			if (over_table and p3.y <= 0.015) or p3.y <= -0.76 or absf(p3.x) > 4.05 or absf(p3.z) > 3.25:
+				_spawn_chalk_puff(p3)
+				remove_it = true
+
+		if remove_it:
+			node.queue_free()
+			_chalk_projectiles.remove_at(i)
+
+	# --- 2. Flying REAL 3D Billiard Balls! ---
+	for i in range(_thrown_balls.size() - 1, -1, -1):
+		var tb := _thrown_balls[i]
+		var bnode: MeshInstance3D = tb["node"]
+		var vel: Vector3 = tb["vel"]
+		vel.y -= 9.8 * delta
+		tb["vel"] = vel
+		tb["life"] = float(tb["life"]) - delta
+		bnode.position += vel * delta
+		bnode.rotation += Vector3(14.0, 9.0, 12.0) * delta
+
+		var p3: Vector3 = bnode.position
+		var remove_it: bool = float(tb["life"]) <= 0.0
+
+		# Hit AI -> HEAVY KNOCKDOWN ON THE FLOOR!
+		if not remove_it and tb["from_player"] and not tb["hit_target"]:
+			var ai_center := Vector3(_p2_model.world_pos.x, 0.45, _p2_model.world_pos.y)
+			if Vector2(p3.x - ai_center.x, p3.z - ai_center.z).length() < 0.42 and p3.y > -0.65 and p3.y < 1.08:
+				tb["hit_target"] = true
+				_sound.play_event("bonk", 1.0)
+				_sound.play_event("ko", 0.8)
+				_cam_shake = 0.70
+				_spawn_chalk_puff(p3)
+				_p2_model.trigger_knockdown(Vector2(vel.x, vel.z), 3.4)
+				_ai_chasing_player = false
+				_ai_harass_timer = 3.8
+				if _phase == PoolConstants.GamePhase.AI_THINKING:
+					_cue_stick.visible = false
+					_aim_guide.visible = false
+					_ai_stage = 1
+					_ai_timer = 3.4
+				_hud.show_toast("ПРЯМОЕ ПОПАДАНИЕ ШАРОМ #%d!" % int(tb["ball_id"]), "Берсерк сбит с ног на 3 секунды!", false, 2.4)
+				# Bounce ball realistically off AI
+				vel = Vector3(-vel.x * 0.35, absf(vel.y) * 0.4 + 1.2, -vel.z * 0.35)
+				tb["vel"] = vel
+				tb["life"] = minf(float(tb["life"]), 1.2)
+
+		# AI's thrown ball hitting Player -> BLOCK TO REFLECT IT BACK LIKE BASEBALL!
+		elif not remove_it and not tb["from_player"] and not tb["hit_target"]:
+			if p3.distance_to(_camera.global_position) < 0.50:
+				if _player_blocking:
+					# EPIC CUE PARRY REFLECTION STRAIGHT BACK AT THE AI!
+					_sound.play_event("parry", 1.0)
+					_sound.play_event("ball", 0.95)
+					_cam_shake = 0.45
+					_fp_hands.trigger_brawl_swing()
+					tb["from_player"] = true
+					var to_ai3 := (Vector3(_p2_model.world_pos.x, 0.52, _p2_model.world_pos.y) - p3).normalized()
+					tb["vel"] = to_ai3 * 13.5 + Vector3(0.0, 1.4, 0.0)
+					tb["life"] = 2.4
+					_hud.show_toast("ОТБИЛИ ШАР КИЕМ ОБРАТНО В ИИ!", "Безумное парирование!", false, 2.0)
+				else:
+					tb["hit_target"] = true
+					_jolt_player(Vector2(vel.x, vel.z), 1.15, 1.35, "АЙ! В ВАС ПРИЛЕТЕЛ ШАР #%d!" % int(tb["ball_id"]))
+					vel = Vector3(-vel.x * 0.3, 1.0, -vel.z * 0.3)
+					tb["vel"] = vel
+					tb["life"] = minf(float(tb["life"]), 1.0)
+
+		# Smash into real balls on the pool table!
+		if not remove_it and absf(p3.y - PoolConstants.BALL_RADIUS) < 0.075:
+			for b in _physics.balls:
+				if b.pocketed or b.dropping:
+					continue
+				if Vector2(p3.x, p3.z).distance_to(b.pos) < PoolConstants.BALL_DIAMETER * 1.15:
+					var hdir := Vector2(vel.x, vel.z)
+					if hdir.length() > 0.1:
+						b.vel += hdir.normalized() * clampf(hdir.length() * 0.38, 1.2, 3.8)
+					_sound.play_event("ball", 0.95)
+					vel.x *= -0.35
+					vel.z *= -0.35
+					vel.y = maxf(absf(vel.y) * 0.45, 0.9)
+					tb["vel"] = vel
+					if _phase == PoolConstants.GamePhase.AIMING:
+						_cue_stick.visible = false
+						_aim_guide.visible = false
+						_phase = PoolConstants.GamePhase.SIMULATING
+					break
+
+		# Bounce off table surface, floor, and walls!
+		if not remove_it:
+			var over_table: bool = absf(p3.x) < 1.32 and absf(p3.z) < 0.68
+			if over_table and p3.y <= PoolConstants.BALL_RADIUS and vel.y < 0.0:
+				bnode.position.y = PoolConstants.BALL_RADIUS
+				vel.y = -vel.y * 0.48
+				vel.x *= 0.72
+				vel.z *= 0.72
+				tb["vel"] = vel
+				tb["bounces"] = int(tb["bounces"]) + 1
+				_sound.play_event("cushion", 0.65)
+				# If this was a real table ball and slowed down on the felt, drop it back into live physics!
+				if tb["from_table"] and int(tb["bounces"]) >= 2:
+					_return_thrown_table_ball(int(tb["ball_id"]), Vector2(p3.x, p3.z), true)
+					tb["from_table"] = false
+					remove_it = true
+			elif not over_table and p3.y <= -0.78 + PoolConstants.BALL_RADIUS and vel.y < 0.0:
+				bnode.position.y = -0.78 + PoolConstants.BALL_RADIUS
+				vel.y = -vel.y * 0.52
+				vel.x *= 0.76
+				vel.z *= 0.76
+				tb["vel"] = vel
+				tb["bounces"] = int(tb["bounces"]) + 1
+				_sound.play_event("ball", 0.55)
+			if absf(p3.x) > 3.98:
+				bnode.position.x = clampf(p3.x, -3.98, 3.98)
+				vel.x = -vel.x * 0.65
+				tb["vel"] = vel
+				_sound.play_event("cushion", 0.55)
+			if absf(p3.z) > 3.18:
+				bnode.position.z = clampf(p3.z, -3.18, 3.18)
+				vel.z = -vel.z * 0.65
+				tb["vel"] = vel
+				_sound.play_event("cushion", 0.55)
+
+		if remove_it:
+			if tb["from_table"]:
+				_return_thrown_table_ball(int(tb["ball_id"]), Vector2(p3.x, p3.z), true)
+			bnode.queue_free()
+			_thrown_balls.remove_at(i)
+
+	# --- 3. Blue Chalk Dust Puffs ---
+	for j in range(_dust_puffs.size() - 1, -1, -1):
+		var dp := _dust_puffs[j]
+		var pn: MeshInstance3D = dp["node"]
+		dp["life"] = float(dp["life"]) - delta
+		pn.position += (dp["vel"] as Vector3) * delta
+		pn.scale += Vector3.ONE * delta * 2.2
+		if float(dp["life"]) <= 0.0:
+			pn.queue_free()
+			_dust_puffs.remove_at(j)
+
+func _update_ai_brawl_harassment(delta: float) -> void:
+	if _p2_model.is_stunned_or_ko() or _phase == PoolConstants.GamePhase.AI_THINKING or _phase == PoolConstants.GamePhase.GAME_OVER:
+		_ai_chasing_player = false
+		return
+
+	_ai_harass_timer -= delta
+	if _ai_chasing_player:
+		var dist := _p2_model.world_pos.distance_to(_walk_pos)
+		if dist < 1.85 and _ai_attack_cd <= 0.0:
+			_perform_ai_melee_attack()
+			# Relentless berserker! Keep pressuring quickly unless parried!
+			if not _p2_model.is_stunned_or_ko():
+				_ai_harass_timer = randf_range(0.95, 1.75)
+			_ai_chasing_player = false
+		elif not _p2_model.is_walking():
+			_p2_model.walk_to(_walk_pos)
+		return
+
+	if _ai_harass_timer <= 0.0:
+		var dist := _p2_model.world_pos.distance_to(_walk_pos)
+		var roll: float = randf()
+		if dist < 2.5 or roll < 0.52:
+			# Aggressive sprint straight at the player to whack them!
+			_ai_chasing_player = true
+			_p2_model.walk_to(_walk_pos)
+			_hud.show_toast("БЕРСЕРК ИИ НЕСЁТСЯ С КИЕМ!", "[ПКМ] блок/парирование или [T] кинуть в него шар!", true, 1.8)
+		elif roll < 0.84:
+			# Hurl a real numbered billiard ball straight at the player's head!
+			_p2_model.trigger_cue_swing(_walk_pos)
+			_throw_billiard_ball(false)
+			_ai_harass_timer = randf_range(1.2, 2.1)
+			_hud.show_toast("В ВАС ЛЕТИТ ШАР!", "Зажмите [ПКМ], чтобы отбить его кием обратно!", true, 1.6)
+		elif roll < 0.93:
+			# Mischievous cue sweep on table balls if close to table!
+			_p2_model.trigger_cue_swing(Vector2.ZERO)
+			var nudged: bool = false
+			for b in _physics.balls:
+				if b.pocketed or b.dropping:
+					continue
+				if b.pos.distance_to(_p2_model.world_pos) < 1.85:
+					b.vel += Vector2(randf_range(-1.8, 1.8), randf_range(-1.8, 1.8))
+					nudged = true
+					break
+			if nudged:
+				_sound.play_event("ball", 0.8)
+				_hud.show_toast("ИИ СБИЛ ШАРЫ НА СТОЛЕ!", "Он жульничает — огрейте его кием [F]!", true, 1.9)
+			else:
+				_throw_billiard_ball(false)
+			_ai_harass_timer = randf_range(1.3, 2.2)
+		else:
+			# Fast blue chalk throw!
+			_p2_model.trigger_cue_swing(_walk_pos)
+			_throw_chalk_cube(false)
+			_ai_harass_timer = randf_range(1.1, 1.9)
+
+func _perform_ai_melee_attack() -> void:
+	_ai_attack_cd = 1.05
+	_p2_model.trigger_cue_swing(_walk_pos)
+	_sound.play_event("whoosh", 0.9)
+
+	var dist := _p2_model.world_pos.distance_to(_walk_pos)
+	if dist > 2.15:
+		return
+
+	if _player_blocking and not _in_shot_stance:
+		# Successful parry! Stagger AI strongly!
+		_sound.play_event("parry", 1.0)
+		_cam_shake = 0.35
+		_p2_model.apply_hit(_p2_model.world_pos - _walk_pos, 1.85)
+		_ai_stagger_hits = 1
+		_ai_stagger_decay = 4.2
+		_hud.show_toast("ПАРИРОВАНИЕ КИЕМ!", "Берсерк оглушён! Ударьте [F] или швырните шар [T]!", false, 2.1)
+	else:
+		var push_dir := (_walk_pos - _p2_model.world_pos).normalized()
+		_jolt_player(push_dir, 0.90, 0.85, "БАМ! БЕРСЕРК ОГРЕЛ ВАС КИЕМ!")
+
+func _jolt_player(push_dir: Vector2, shake_amp: float, dizzy_dur: float, title: String) -> void:
+	_sound.play_event("bonk", 1.0)
+	_hud.trigger_hit_flash()
+	_cam_shake = maxf(_cam_shake, shake_amp)
+	_player_dizzy_timer = maxf(_player_dizzy_timer, dizzy_dur)
+	_player_knock_vel = push_dir.normalized() * 3.4
+
+	if _in_shot_stance:
+		_aim_dir = _aim_dir.rotated(randf_range(-0.65, 0.65)).normalized()
+		_exit_shot_stance()
+
+	_hud.show_toast(title, "Отбивайтесь кием [F], блоком [ПКМ] или кидайте шары [T]!", true, 2.0)
+
+# ==============================================================================
+# LAN MULTIPLAYER (HOST-AUTHORITATIVE WPA 8-BALL OVER ENET)
+# ==============================================================================
+
+func _build_full_snapshot(toast_title: String = "", toast_sub: String = "") -> Dictionary:
+	return {
+		"balls": _physics.serialize_balls(),
+		"rules": _rules.serialize_state(),
+		"felt_theme": _felt_theme,
+		"toast_title": toast_title,
+		"toast_sub": toast_sub,
+	}
+
+func _on_lan_lobby_opened(felt_theme: int) -> void:
+	_felt_theme = felt_theme
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+	_net.start_discovery()
+	_update_mouse_capture()
+
+func _on_lan_lobby_closed() -> void:
+	_net.disconnect_lan()
+	_net.stop_discovery()
+	_lan_mode = false
+	_hud.set_lan_mode(false)
+	_update_mouse_capture()
+
+func _on_lan_host_requested(player_name: String, port: int, felt_theme: int) -> void:
+	_felt_theme = felt_theme
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+	_net.start_host(player_name, felt_theme, port)
+
+func _on_lan_cancel_host_requested() -> void:
+	_net.disconnect_lan()
+	_hud.set_lan_hosting_state(false)
+	_hud.set_lan_status("Ожидание соперника отменено.", false)
+	_net.start_discovery()
+
+func _on_lan_join_requested(ip: String, port: int, player_name: String) -> void:
+	_net.join_server(ip, port, player_name)
+
+func _on_lan_host_started(port: int, local_ips: Array[String]) -> void:
+	_hud.set_lan_hosting_state(true, port, local_ips)
+	_hud.set_lan_status("Сервер открыт на порту %d. Ждём второго игрока..." % port, false)
+
+func _on_lan_servers_updated(servers: Array[Dictionary]) -> void:
+	_hud.update_lan_servers(servers)
+
+func _on_lan_error(message: String) -> void:
+	_hud.set_lan_hosting_state(false)
+	_hud.set_lan_status(message, true)
+	if _hud.is_lan_lobby_open():
+		_net.start_discovery()
+
+func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, felt_theme: int) -> void:
+	_lan_mode = true
+	_vs_ai = false
+	_brawl_mode = false
+	_felt_theme = felt_theme
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+	_hud.set_lan_mode(true)
+	_hud.hide_all_overlays_for_match()
+	_cursor_unlocked_manually = false
+	_remote_in_stance = false
+
+	_p1_model.brawl_armed = false
+	_p2_model.brawl_armed = false
+	_p1_model.reset_brawl_state()
+	_p2_model.reset_brawl_state()
+	_p1_model.network_controlled = not is_host_flag
+	_p2_model.network_controlled = is_host_flag
+
+	_rules.reset_match()
+	if is_host_flag:
+		_start_rack(0)
+	else:
+		# Spawn guest nicely on the side of the table watching the break
+		_walk_pos = Vector2(0.0, -1.78)
+		_walk_yaw = PI
+		_walk_pitch = -0.34
+		_p1_model.teleport_to(Vector2(-2.05, 0.0), Vector2.ZERO)
+		_p2_model.teleport_to(Vector2(0.0, -1.78), Vector2.ZERO)
+		_phase = PoolConstants.GamePhase.WAITING_OPPONENT
+		_hud.update_status("ПОДКЛЮЧЕНО К LAN", "Синхронизация стола с хостом...")
+		_update_character_visibility()
+		_update_mouse_capture()
+
+func _on_lan_disconnected(reason: String) -> void:
+	_on_return_to_menu()
+	_hud.show_lan_lobby(true)
+	_net.start_discovery()
+	_hud.set_lan_status(reason, true)
+
+func _on_net_rack_synced(snapshot: Dictionary) -> void:
+	if not _is_lan_client():
+		return
+	_hud.close_decision_modal()
+	_hud.close_gameover_modal()
+	var balls_data: Dictionary = snapshot.get("balls", {})
+	var rules_data: Dictionary = snapshot.get("rules", {})
+	_physics.apply_serialized_balls(balls_data, true)
+	_rules.apply_state(rules_data)
+	var synced_felt: int = int(snapshot.get("felt_theme", _felt_theme))
+	if synced_felt != _felt_theme:
+		_felt_theme = synced_felt
+		_table.set_felt_theme(_felt_theme)
+		_hud.update_felt_label(_felt_theme)
+	_english_xy = Vector2.ZERO
+	_hud.reset_spin_widget()
+	_shot_power = 0.0
+	_hud.update_power(0.0)
+	_in_shot_stance = false
+	_remote_in_stance = false
+	_sync_ball_visuals()
+	_enter_turn_phase()
+	var tt: String = str(snapshot.get("toast_title", ""))
+	var ts: String = str(snapshot.get("toast_sub", ""))
+	if tt != "":
+		_hud.show_toast(tt, ts, false, 3.6)
+
+func _on_net_balls_snapshot(balls_data: Dictionary, audio_events: Array) -> void:
+	if not _is_lan_client():
+		return
+	_physics.apply_serialized_balls(balls_data, false)
+	_sync_ball_visuals()
+	for ev in audio_events:
+		if ev is Dictionary:
+			_sound.play_event(str(ev.get("t", "ball")), float(ev.get("i", 0.5)))
+
+func _on_net_cue_preview(pos: Vector2) -> void:
+	if not _lan_mode or _phase != PoolConstants.GamePhase.WAITING_OPPONENT:
+		return
+	var clamped := _physics.clamp_placement_to_table(pos, _rules.behind_head_string)
+	_physics.balls[0].pos = clamped
+	_physics.balls[0].pocketed = false
+	_physics.balls[0].dropping = false
+	_physics.balls[0].height = 0.0
+	_sync_ball_visuals()
+
+func _on_net_place_cue(pos: Vector2) -> void:
+	if not _lan_mode or _phase != PoolConstants.GamePhase.WAITING_OPPONENT:
+		return
+	var clamped := _physics.clamp_placement_to_table(pos, _rules.behind_head_string)
+	if _is_lan_host() and not _physics.is_valid_ball_placement(clamped, 0, _rules.behind_head_string):
+		clamped = _physics.find_respot_position(0)
+	_physics.balls[0].pos = clamped
+	_physics.balls[0].pocketed = false
+	_physics.balls[0].dropping = false
+	_physics.balls[0].height = 0.0
+	_rules.ball_in_hand = false
+	_table.set_kitchen_highlight(false)
+	_sync_ball_visuals()
+	var opp_name := _get_p1_name() if _rules.current_player == 0 else _get_p2_name()
+	_hud.update_status("ХОД СОПЕРНИКА", "%s целится и готовится к удару..." % opp_name)
+
+func _on_net_pocket_called(pocket_idx: int, manual: bool) -> void:
+	if not _lan_mode or pocket_idx < 0 or pocket_idx >= 6:
+		return
+	_rules.called_pocket = pocket_idx
+	_rules.manual_pocket_call = manual
+	_table.set_pocket_indicators(pocket_idx, true)
+	var pnames := PoolConstants.get_pocket_names_ru()
+	var opp_name := _get_p1_name() if _rules.current_player == 0 else _get_p2_name()
+	_hud.show_toast("%s ЗАКАЗАЛ ЛУЗУ #%d" % [opp_name, pocket_idx + 1], pnames[pocket_idx], false, 2.2)
+
+func _on_net_shot_requested(dir: Vector2, power_01: float, english: Vector2) -> void:
+	if not _is_lan_host():
+		return
+	if _rules.current_player != 1 or _phase != PoolConstants.GamePhase.WAITING_OPPONENT:
+		return
+	var safe_dir := dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
+	var safe_power := clampf(power_01, 0.03, 1.0)
+	var safe_eng := english
+	if safe_eng.length() > SpinWidget.MAX_SPIN_R:
+		safe_eng = safe_eng.normalized() * SpinWidget.MAX_SPIN_R
+	_cue_stick.visible = true
+	_cue_stick.update_pose(_physics.balls[0].pos, safe_dir, safe_power, safe_eng)
+	_execute_shot(safe_dir, safe_power, safe_eng)
+
+func _on_net_shot_started(shooter_idx: int, dir: Vector2, power_01: float, english: Vector2) -> void:
+	if not _is_lan_client():
+		return
+	_phase = PoolConstants.GamePhase.SIMULATING
+	_remote_in_stance = false
+	_aim_guide.visible = false
+	_hud.update_power(0.0)
+	_hud.update_status("УДАР ВЫПОЛНЕН", "Ждём остановки шаров...")
+	if shooter_idx == 0:
+		_p1_model.trigger_strike()
+		_cue_stick.visible = true
+		_cue_stick.update_pose(_physics.balls[0].pos, dir, power_01, english)
+		_cue_stick.trigger_strike_animation(power_01)
+
+func _on_net_turn_outcome(snapshot: Dictionary, toast_title: String, toast_sub: String, is_foul: bool, outcome_status: String, winner: int) -> void:
+	if not _is_lan_client():
+		return
+	_physics.apply_serialized_balls(snapshot.get("balls", {}), true)
+	_rules.apply_state(snapshot.get("rules", {}))
+	_sync_ball_visuals()
+	_english_xy = Vector2.ZERO
+	_hud.reset_spin_widget()
+	_table.set_pocket_indicators(-1, false)
+	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
+
+	if outcome_status == "win" or outcome_status == "loss":
+		_phase = PoolConstants.GamePhase.GAME_OVER
+		_in_shot_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_hud.set_action_prompt("")
+		_sound.play_event("win" if winner == _net.local_player_idx else "foul", 1.0)
+		if winner == 0:
+			_p1_model.trigger_celebrate()
+		elif winner == 1:
+			_p2_model.trigger_celebrate()
+		_hud.show_gameover(toast_title, toast_sub)
+		_update_character_visibility()
+		_update_mouse_capture()
+		return
+
+	if outcome_status == "decision":
+		_phase = PoolConstants.GamePhase.DECISION
+		_in_shot_stance = false
+		_cue_stick.visible = false
+		_aim_guide.visible = false
+		_fp_hands.hide_all()
+		_hud.set_action_prompt("")
+		if is_foul:
+			_sound.play_event("foul", 0.85)
+		if _rules.decision_player == _net.local_player_idx:
+			_hud.show_decision(_rules.pending_decision, toast_sub)
+		else:
+			var dec_name := _get_p1_name() if _rules.decision_player == 0 else _get_p2_name()
+			_hud.update_status("РЕШЕНИЕ СОПЕРНИКА", "%s выбирает действие по правилам WPA..." % dec_name)
+			_hud.show_toast(toast_title, toast_sub, is_foul, 3.4)
+		_update_mouse_capture()
+		return
+
+	if is_foul:
+		_sound.play_event("foul", 0.85)
+	_hud.show_toast(toast_title, toast_sub, is_foul, 3.4)
+	_enter_turn_phase()
+
+func _on_net_decision_requested(choice: String) -> void:
+	if not _is_lan_host():
+		return
+	if _phase != PoolConstants.GamePhase.DECISION or _rules.decision_player != 1:
+		return
+	var msg := _rules.resolve_decision(choice, _physics)
+	_sync_ball_visuals()
+	_hud.show_toast("РЕШЕНИЕ СОПЕРНИКА", msg, false, 3.0)
+	_net.send_rack_sync(_build_full_snapshot("ПРАВИЛА WPA", msg))
+	_enter_turn_phase()
+
+func _on_net_new_rack_requested() -> void:
+	if not _is_lan_host():
+		return
+	if _phase == PoolConstants.GamePhase.GAME_OVER:
+		_hud.close_gameover_modal()
+		_on_new_rack()
+
+func _on_net_felt_theme_synced(felt_theme: int) -> void:
+	_felt_theme = felt_theme
+	_table.set_felt_theme(_felt_theme)
+	_hud.update_felt_label(_felt_theme)
+
+func _on_net_remote_avatar(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2) -> void:
+	if not _lan_mode or not _net.is_in_match:
+		return
+	var remote_model := _p2_model if _net.is_host else _p1_model
+	var show_stance: bool = in_stance and (_phase == PoolConstants.GamePhase.WAITING_OPPONENT)
+	_remote_in_stance = show_stance
+	if aim_dir.length_squared() > 0.0001:
+		_remote_aim_dir = aim_dir.normalized()
+	_remote_shot_power = clampf(power, 0.0, 1.0)
+	_remote_english_xy = english
+	remote_model.apply_network_pose(pos, yaw, walking, show_stance, _physics.balls[0].pos, _remote_aim_dir, _remote_shot_power)

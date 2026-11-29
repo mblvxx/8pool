@@ -1,0 +1,271 @@
+class_name SoundGen
+extends Node
+
+## Pure GDScript procedural billiard audio synthesizer.
+## Generates crisp phenolic ball clacks, leather cue hits, cushion thuds,
+## hollow pocket drops, foul buzz, and victory chime at startup.
+
+const SAMPLE_RATE: int = 22050
+const POOL_SIZE: int = 12
+
+var _players: Array[AudioStreamPlayer] = []
+var _next_player: int = 0
+
+var _snd_ball: AudioStreamWAV
+var _snd_cue: AudioStreamWAV
+var _snd_cushion: AudioStreamWAV
+var _snd_pocket: AudioStreamWAV
+var _snd_foul: AudioStreamWAV
+var _snd_win: AudioStreamWAV
+var _snd_whoosh: AudioStreamWAV
+var _snd_bonk: AudioStreamWAV
+var _snd_parry: AudioStreamWAV
+var _snd_ko: AudioStreamWAV
+
+var _last_ball_sound_ms: int = 0
+var muted: bool = false
+
+func _ready() -> void:
+	for _i in range(POOL_SIZE):
+		var p := AudioStreamPlayer.new()
+		add_child(p)
+		_players.append(p)
+
+	_snd_ball = _gen_ball_clack()
+	_snd_cue = _gen_cue_hit()
+	_snd_cushion = _gen_cushion_thud()
+	_snd_pocket = _gen_pocket_drop()
+	_snd_foul = _gen_foul_tone()
+	_snd_win = _gen_win_chime()
+	_snd_whoosh = _gen_whoosh()
+	_snd_bonk = _gen_bonk()
+	_snd_parry = _gen_parry()
+	_snd_ko = _gen_ko()
+
+func play_event(event_type: String, intensity: float = 0.8) -> void:
+	if muted:
+		return
+	var now_ms := Time.get_ticks_msec()
+	match event_type:
+		"ball":
+			# Subtle throttle on dense break collisions to avoid clipping
+			if now_ms - _last_ball_sound_ms < 14:
+				return
+			_last_ball_sound_ms = now_ms
+			var pitch: float = randf_range(0.94, 1.08) + intensity * 0.05
+			_play_stream(_snd_ball, linear_to_db(clampf(intensity * 0.85, 0.05, 0.9)), pitch)
+		"cue":
+			_play_stream(_snd_cue, linear_to_db(clampf(intensity * 0.85 + 0.1, 0.12, 0.95)), randf_range(0.96, 1.04))
+		"cushion":
+			_play_stream(_snd_cushion, linear_to_db(clampf(intensity * 0.72, 0.08, 0.78)), randf_range(0.92, 1.06))
+		"pocket":
+			_play_stream(_snd_pocket, linear_to_db(clampf(intensity * 0.82, 0.3, 0.88)), randf_range(0.94, 1.05))
+		"foul":
+			_play_stream(_snd_foul, -8.0, 1.0)
+		"win":
+			_play_stream(_snd_win, -6.0, 1.0)
+		"whoosh":
+			_play_stream(_snd_whoosh, -7.0, randf_range(0.92, 1.12))
+		"bonk":
+			_play_stream(_snd_bonk, -2.5, randf_range(0.90, 1.14))
+		"parry":
+			_play_stream(_snd_parry, -3.5, randf_range(0.95, 1.12))
+		"ko":
+			_play_stream(_snd_ko, -3.0, 1.0)
+
+func _play_stream(stream: AudioStreamWAV, vol_db: float, pitch: float) -> void:
+	var p := _players[_next_player]
+	_next_player = (_next_player + 1) % POOL_SIZE
+	p.stream = stream
+	p.volume_db = vol_db
+	p.pitch_scale = pitch
+	p.play()
+
+func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+	var data := PackedByteArray()
+	data.resize(samples.size() * 2)
+	for i in range(samples.size()):
+		var v: int = clampi(int(samples[i] * 32767.0), -32767, 32767)
+		data[i * 2] = v & 0xFF
+		data[i * 2 + 1] = (v >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SAMPLE_RATE
+	wav.stereo = false
+	wav.data = data
+	return wav
+
+func _gen_ball_clack() -> AudioStreamWAV:
+	# Authentic crisp phenolic resin clack (very sharp transient + high ceramic partials)
+	var dur: float = 0.075
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env_click: float = exp(-t * 210.0)
+		var env_ring: float = exp(-t * 78.0)
+		var s: float = (
+			sin(TAU * 2350.0 * t) * 0.42 +
+			sin(TAU * 3890.0 * t) * 0.30 +
+			sin(TAU * 5620.0 * t) * 0.18
+		) * env_ring
+		s += rng.randf_range(-1.0, 1.0) * 0.45 * env_click
+		s += sin(TAU * 980.0 * t) * 0.16 * env_click
+		buf[i] = clampf(s * 0.92, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_cue_hit() -> AudioStreamWAV:
+	# Chalked leather tip striking cue ball
+	var dur: float = 0.09
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * 320.0 * t) * 0.45 * exp(-t * 65.0)
+		s += sin(TAU * 1420.0 * t) * 0.35 * exp(-t * 140.0)
+		s += rng.randf_range(-1.0, 1.0) * 0.30 * exp(-t * 240.0)
+		buf[i] = clampf(s * 0.95, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_cushion_thud() -> AudioStreamWAV:
+	# Warm rubber/wood rail rebound thud
+	var dur: float = 0.13
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = sin(TAU * 118.0 * t) * 0.62 * exp(-t * 34.0)
+		s += sin(TAU * 215.0 * t) * 0.28 * exp(-t * 52.0)
+		s += sin(TAU * 420.0 * t) * 0.10 * exp(-t * 90.0)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_pocket_drop() -> AudioStreamWAV:
+	# Hollow leather cup rattle with double-bounce tail
+	var dur: float = 0.28
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 109
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		# Initial drop thump
+		s += (sin(TAU * 165.0 * t) * 0.55 + rng.randf_range(-0.2, 0.2)) * exp(-t * 32.0)
+		# Second cup rattle at 75ms
+		if t > 0.075:
+			var t2: float = t - 0.075
+			s += (sin(TAU * 290.0 * t2) * 0.38 + sin(TAU * 520.0 * t2) * 0.18) * exp(-t2 * 48.0)
+		# Third soft settle at 155ms
+		if t > 0.155:
+			var t3: float = t - 0.155
+			s += sin(TAU * 230.0 * t3) * 0.22 * exp(-t3 * 55.0)
+		buf[i] = clampf(s * 0.85, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_foul_tone() -> AudioStreamWAV:
+	var dur: float = 0.26
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var freq: float = lerpf(240.0, 175.0, t / dur)
+		var env: float = sin(PI * clampf(t / dur, 0.0, 1.0)) * exp(-t * 3.0)
+		buf[i] = clampf((sin(TAU * freq * t) * 0.65 + sin(TAU * freq * 1.5 * t) * 0.2) * env * 0.7, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_win_chime() -> AudioStreamWAV:
+	var dur: float = 0.65
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [523.25, 659.25, 783.99, 1046.5]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		for k in range(notes.size()):
+			var start_t: float = float(k) * 0.08
+			if t >= start_t:
+				var dt: float = t - start_t
+				s += sin(TAU * notes[k] * dt) * exp(-dt * 5.2) * 0.28
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_whoosh() -> AudioStreamWAV:
+	var dur: float = 0.19
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 313
+	var lp: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env: float = sin(PI * clampf(t / dur, 0.0, 1.0))
+		var noise: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.18 + 0.25 * env)
+		var tone: float = sin(TAU * lerpf(160.0, 420.0, env) * t) * 0.15
+		buf[i] = clampf((lp * 0.78 + tone) * env, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_bonk() -> AudioStreamWAV:
+	# Juicy hollow wooden cue BONK!
+	var dur: float = 0.22
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 505
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var freq: float = lerpf(420.0, 155.0, clampf(t * 7.5, 0.0, 1.0))
+		var s: float = sin(TAU * freq * t) * 0.72 * exp(-t * 20.0)
+		s += sin(TAU * freq * 2.1 * t) * 0.32 * exp(-t * 38.0)
+		s += rng.randf_range(-1.0, 1.0) * 0.35 * exp(-t * 140.0)
+		buf[i] = clampf(s * 0.95, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_parry() -> AudioStreamWAV:
+	# Crisp wood-on-wood cue clash parry!
+	var dur: float = 0.15
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 707
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = (
+			sin(TAU * 1120.0 * t) * 0.45 +
+			sin(TAU * 1840.0 * t) * 0.35 +
+			sin(TAU * 2960.0 * t) * 0.22
+		) * exp(-t * 42.0)
+		s += rng.randf_range(-1.0, 1.0) * 0.40 * exp(-t * 180.0)
+		buf[i] = clampf(s * 0.92, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_ko() -> AudioStreamWAV:
+	# Dramatic boxing-bell / comic knockdown gong!
+	var dur: float = 0.85
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = (
+			sin(TAU * 660.0 * t) * 0.45 +
+			sin(TAU * 1335.0 * t) * 0.26 +
+			sin(TAU * 2010.0 * t) * 0.14 +
+			sin(TAU * 110.0 * t) * 0.30 * exp(-t * 5.0)
+		) * exp(-t * 2.8)
+		buf[i] = clampf(s * 0.9, -1.0, 1.0)
+	return _make_wav(buf)
