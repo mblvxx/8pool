@@ -1,9 +1,13 @@
 class_name PoolHUD
 extends CanvasLayer
 
-## Complete Russian UI for American 8-Ball Pool:
-## Top scoreboard with real mini ball trays, bottom power bar & English spin widget,
-## camera & felt theme switchers, WPA decision & rules modals, and start/game-over menus.
+## Modern AAA Sports-Broadcast HUD & Minimal Glassmorphism UI for American 8-Ball Pool
+## Features:
+## - Asymmetric AAA Main Menu showcasing the live 3D billiards hall on the right
+## - Broadcast Scorebug floating cleanly at top-center (zero edge-to-edge bloat)
+## - Compact bottom-left Spin + Chalk telemetry pod & bottom-right utility dock
+## - Smoothly animated right-side Pro Vertical Power Gauge (%, m/s, tier, multiplier)
+## - Slide-in broadcast toasts, minimalist circular reticle, LAN lobby, Pause & Upgrades [U] modals
 
 signal start_game_requested(game_mode: int, difficulty: int, felt_theme: int)
 signal new_rack_requested()
@@ -23,9 +27,42 @@ signal lan_cancel_host_requested()
 signal lan_join_requested(ip: String, port: int, player_name: String)
 signal lan_refresh_requested()
 
+# Design Tokens (60-30-10 Minimal Glassmorphism)
+const COL_GLASS_BG := Color(0.04, 0.06, 0.09, 0.80)
+const COL_GLASS_DEEP := Color(0.03, 0.05, 0.08, 0.92)
+const COL_GLASS_BORDER := Color(1.0, 1.0, 1.0, 0.13)
+const COL_TEXT_PRI := Color(0.95, 0.97, 0.99)
+const COL_TEXT_SEC := Color(0.64, 0.72, 0.80)
+const COL_GOLD := Color(0.96, 0.78, 0.28)
+const COL_EMERALD := Color(0.15, 0.76, 0.48)
+const COL_CYAN := Color(0.28, 0.78, 1.0)
+const COL_TIGER := Color(1.0, 0.50, 0.14)
+const COL_CRIMSON := Color(0.95, 0.28, 0.26)
+
+# Inner custom minimalist circular reticle
+class CrosshairReticle extends Control:
+	func _ready() -> void:
+		custom_minimum_size = Vector2(24, 24)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var c := size * 0.5
+		draw_arc(c, 8.5, 0.0, TAU, 32, Color(0.0, 0.0, 0.0, 0.42), 2.4, true)
+		draw_arc(c, 8.5, 0.0, TAU, 32, Color(1.0, 1.0, 1.0, 0.55), 1.1, true)
+		draw_circle(c, 3.0, Color(0.0, 0.0, 0.0, 0.65))
+		draw_circle(c, 1.9, Color(1.0, 0.96, 0.84, 0.95))
+
+# Typography hierarchy
+var _font_bold: SystemFont
+var _font_semi: SystemFont
+var _font_reg: SystemFont
+
+# HUD Root & Scorebug
 var _hud_root: Control
 var _p1_panel: PanelContainer
 var _p2_panel: PanelContainer
+var _p1_accent_bar: ColorRect
+var _p2_accent_bar: ColorRect
 var _p1_name_lbl: Label
 var _p2_name_lbl: Label
 var _p1_group_lbl: Label
@@ -39,37 +76,47 @@ var _hit_flash_alpha: float = 0.0
 
 var _status_lbl: Label
 var _sub_status_lbl: Label
+
+# Slide-in Toast Notification
 var _toast_panel: PanelContainer
+var _toast_accent: ColorRect
 var _toast_title: Label
 var _toast_sub: Label
 var _toast_timer: float = 0.0
+var _toast_slide: float = 0.0
 
-var _power_bar: ProgressBar
-var _power_val_lbl: Label
+# Right-Side Vertical Pro Power Gauge
 var _power_gauge_panel: PanelContainer
 var _power_gauge_widget: PowerGaugeWidget
 var _power_gauge_pct_lbl: Label
 var _power_gauge_spd_lbl: Label
 var _power_gauge_tier_lbl: Label
 var _power_gauge_mult_lbl: Label
+var _gauge_target_visible: bool = false
+var _gauge_alpha: float = 0.0
+
+# Bottom-Left Telemetry (Spin + Chalk)
 var _spin_widget: SpinWidget
 var _spin_info_lbl: Label
 var _chalk_bar: ProgressBar
 var _chalk_btn: Button
+
+# Tiger Chaos / Upgrades Ticker Pill
 var _buff_panel: PanelContainer
+var _buff_accent: ColorRect
 var _buff_lbl: Label
+
+# Bottom-Right Dock & Prompt & Reticle
 var _upgrades_btn: Button
 var _cam_btn: Button
 var _felt_btn: Button
 var _mute_btn: Button
-var _hint_lbl: Label
-var _crosshair: Control
-var _crosshair_dot: ColorRect
+var _crosshair: CrosshairReticle
 var _action_prompt_panel: PanelContainer
 var _action_prompt_lbl: Label
 
 # Modals
-var _menu_overlay: ColorRect
+var _menu_overlay: Control
 var _lan_overlay: ColorRect
 var _pause_overlay: ColorRect
 var _pause_menu_btn: Button
@@ -108,17 +155,14 @@ var _lan_host_ips: Array[String] = []
 var _lan_submode_btns: Array[Button] = []
 var _selected_lan_submode: int = PoolConstants.LanSubMode.CLASSIC
 
+# Menu selection state
 var _selected_mode: int = PoolConstants.GameMode.CLASSIC_AI
 var _selected_diff: int = PoolConstants.AIDifficulty.MEDIUM
 var _selected_felt: int = PoolConstants.FeltTheme.CLASSIC_GREEN
 var _muted: bool = false
 var _is_lan_mode: bool = false
 
-var _mode_btn_ai: Button
-var _mode_btn_2p: Button
-var _mode_btn_brawl: Button
-var _mode_btn_lan: Button
-var _mode_btn_tiger: Button
+var _mode_cards: Dictionary = {} # mode_id -> { "btn": Button, "accent": Color }
 var _start_btn: Button
 var _diff_box: HBoxContainer
 var _diff_btns: Array[Button] = []
@@ -126,6 +170,7 @@ var _felt_menu_btns: Array[Button] = []
 
 func _ready() -> void:
 	layer = 10
+	_init_fonts()
 	_build_hud()
 	_build_start_menu()
 	_build_lan_lobby_modal()
@@ -136,40 +181,123 @@ func _ready() -> void:
 	_build_gameover_modal()
 	show_menu(true)
 
+func _init_fonts() -> void:
+	var fam := PackedStringArray(["Segoe UI", "Bahnschrift", "Calibri", "Arial"])
+	_font_bold = SystemFont.new()
+	_font_bold.font_names = fam
+	_font_bold.font_weight = 700
+	_font_bold.oversampling = 2.0
+
+	_font_semi = SystemFont.new()
+	_font_semi.font_names = fam
+	_font_semi.font_weight = 600
+	_font_semi.oversampling = 2.0
+
+	_font_reg = SystemFont.new()
+	_font_reg.font_names = fam
+	_font_reg.font_weight = 400
+	_font_reg.oversampling = 2.0
+
 func _process(delta: float) -> void:
+	# Red hit flash decay (Brawl mode)
 	if _hit_flash_alpha > 0.0:
 		_hit_flash_alpha = maxf(0.0, _hit_flash_alpha - delta * 2.4)
-		_hit_flash.color = Color(0.85, 0.08, 0.06, _hit_flash_alpha * 0.42)
+		_hit_flash.color = Color(0.88, 0.08, 0.08, _hit_flash_alpha * 0.40)
 		_hit_flash.visible = _hit_flash_alpha > 0.01
+
+	# Broadcast toast smooth slide-in & fade-out
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
+		_toast_slide = lerpf(_toast_slide, 1.0, clampf(delta * 14.0, 0.0, 1.0))
+		var base_y: float = 122.0 if (_buff_panel and _buff_panel.visible) else 94.0
+		var ty: float = base_y - (1.0 - _toast_slide) * 16.0
+		_toast_panel.offset_top = ty
+		_toast_panel.offset_bottom = ty
 		if _toast_timer <= 0.0:
 			_toast_panel.visible = false
-		elif _toast_timer < 0.45:
-			_toast_panel.modulate.a = _toast_timer / 0.45
+		elif _toast_timer < 0.42:
+			_toast_panel.modulate.a = clampf(_toast_timer / 0.42, 0.0, 1.0)
+		else:
+			_toast_panel.modulate.a = _toast_slide
 
-func _make_panel_style(bg: Color, border: Color = Color(1, 1, 1, 0.14), radius: int = 10, border_w: int = 1) -> StyleBoxFlat:
+	# Vertical Pro Power Gauge smooth fade-in / fade-out
+	var target_a: float = 1.0 if _gauge_target_visible else 0.0
+	if absf(_gauge_alpha - target_a) > 0.005:
+		_gauge_alpha = lerpf(_gauge_alpha, target_a, clampf(delta * 14.0, 0.0, 1.0))
+		_power_gauge_panel.visible = _gauge_alpha > 0.02
+		_power_gauge_panel.modulate.a = _gauge_alpha
+	elif not _gauge_target_visible:
+		_power_gauge_panel.visible = false
+
+# ==============================================================================
+# MODERN STYLEBOX & TYPOGRAPHY HELPERS
+# ==============================================================================
+
+func _make_glass(bg: Color = COL_GLASS_BG, border: Color = COL_GLASS_BORDER, radius: int = 12, border_w: int = 1, pad_x: int = 12, pad_y: int = 8, shadow: int = 10) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(border_w)
 	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
+	sb.content_margin_left = pad_x
+	sb.content_margin_right = pad_x
+	sb.content_margin_top = pad_y
+	sb.content_margin_bottom = pad_y
+	if shadow > 0:
+		sb.shadow_size = shadow
+		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.34)
+		sb.shadow_offset = Vector2(0, 4)
 	return sb
 
-func _style_button(btn: Button, bg: Color = Color(0.14, 0.18, 0.22, 0.92), accent: Color = Color(0.86, 0.70, 0.26)) -> void:
-	var normal := _make_panel_style(bg, Color(1, 1, 1, 0.18), 8, 1)
-	var hover := _make_panel_style(bg.lightened(0.12), accent, 8, 1)
-	var pressed := _make_panel_style(bg.darkened(0.12), accent, 8, 2)
+func _style_label(lbl: Label, sz: int, col: Color = COL_TEXT_PRI, bold: bool = false, semi: bool = false, shadow: bool = true) -> void:
+	lbl.add_theme_font_size_override("font_size", sz)
+	lbl.add_theme_color_override("font_color", col)
+	if bold:
+		lbl.add_theme_font_override("font", _font_bold)
+	elif semi:
+		lbl.add_theme_font_override("font", _font_semi)
+	else:
+		lbl.add_theme_font_override("font", _font_reg)
+	if shadow:
+		lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
+		lbl.add_theme_constant_override("shadow_offset_x", 0)
+		lbl.add_theme_constant_override("shadow_offset_y", 1)
+
+func _style_button(btn: Button, bg: Color = Color(0.08, 0.11, 0.15, 0.88), accent: Color = COL_GOLD, radius: int = 8, pad_x: int = 12, pad_y: int = 7) -> void:
+	var normal := _make_glass(bg, Color(1.0, 1.0, 1.0, 0.14), radius, 1, pad_x, pad_y, 4)
+	var hover := _make_glass(bg.lightened(0.11), accent, radius, 1, pad_x, pad_y, 6)
+	var pressed := _make_glass(bg.darkened(0.12), accent, radius, 2, pad_x, pad_y, 2)
+	var disabled := _make_glass(Color(0.06, 0.08, 0.10, 0.50), Color(1, 1, 1, 0.06), radius, 1, pad_x, pad_y, 0)
 	btn.add_theme_stylebox_override("normal", normal)
 	btn.add_theme_stylebox_override("hover", hover)
 	btn.add_theme_stylebox_override("pressed", pressed)
 	btn.add_theme_stylebox_override("focus", hover)
-	btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.97))
-	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.97, 0.86))
+	btn.add_theme_stylebox_override("disabled", disabled)
+	btn.add_theme_font_override("font", _font_semi)
+	btn.add_theme_color_override("font_color", COL_TEXT_PRI)
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.99, 0.92))
+	btn.add_theme_color_override("font_disabled_color", Color(0.45, 0.50, 0.56))
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+func _style_line_edit(le: LineEdit) -> void:
+	var normal := _make_glass(Color(0.04, 0.06, 0.09, 0.94), Color(1.0, 1.0, 1.0, 0.18), 8, 1, 10, 6, 0)
+	var focus := _make_glass(Color(0.05, 0.08, 0.12, 0.98), COL_CYAN, 8, 2, 10, 6, 4)
+	le.add_theme_stylebox_override("normal", normal)
+	le.add_theme_stylebox_override("focus", focus)
+	le.add_theme_stylebox_override("read_only", normal)
+	le.add_theme_font_override("font", _font_semi)
+	le.add_theme_color_override("font_color", COL_TEXT_PRI)
+	le.add_theme_color_override("font_placeholder_color", Color(0.48, 0.56, 0.64))
+
+func _make_modal_backdrop(alpha: float = 0.72) -> ColorRect:
+	var ov := ColorRect.new()
+	ov.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ov.color = Color(0.02, 0.03, 0.05, alpha)
+	return ov
+
+# ==============================================================================
+# IN-GAME HUD (BROADCAST SCOREBUG + CORNER TELEMETRY + VERTICAL POWER GAUGE)
+# ==============================================================================
 
 func _build_hud() -> void:
 	_hud_root = Control.new()
@@ -177,348 +305,302 @@ func _build_hud() -> void:
 	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hud_root)
 
-	# Red damage flash overlay for Brawl mode
+	# Red damage flash overlay (Brawl mode)
 	_hit_flash = ColorRect.new()
 	_hit_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_hit_flash.color = Color(0.85, 0.08, 0.06, 0.0)
+	_hit_flash.color = Color(0.88, 0.08, 0.08, 0.0)
 	_hit_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hit_flash.visible = false
 	_hud_root.add_child(_hit_flash)
 
-	# --- TOP BAR (Scoreboard & Ball Trays) ---
-	var top_margin := MarginContainer.new()
-	top_margin.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_margin.add_theme_constant_override("margin_left", 16)
-	top_margin.add_theme_constant_override("margin_right", 16)
-	top_margin.add_theme_constant_override("margin_top", 12)
-	top_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(top_margin)
+	# ------------------------------------------------------------------
+	# 1. TOP-CENTER FLOATING BROADCAST SCOREBUG
+	# ------------------------------------------------------------------
+	var sb_wrap := CenterContainer.new()
+	sb_wrap.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	sb_wrap.offset_top = 14
+	sb_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(sb_wrap)
 
-	var top_hbox := HBoxContainer.new()
-	top_hbox.add_theme_constant_override("separation", 14)
-	top_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_margin.add_child(top_hbox)
+	var scorebug := HBoxContainer.new()
+	scorebug.add_theme_constant_override("separation", 6)
+	scorebug.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_wrap.add_child(scorebug)
 
-	# Player 1 Card
+	# --- Player 1 Wing ---
 	_p1_panel = PanelContainer.new()
-	_p1_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_p1_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.86), Color(0.92, 0.76, 0.28, 0.8), 10, 2))
-	top_hbox.add_child(_p1_panel)
+	_p1_panel.custom_minimum_size = Vector2(268, 62)
+	_p1_panel.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_BG, COL_GLASS_BORDER, 10, 1, 0, 0, 12))
+	scorebug.add_child(_p1_panel)
 
-	var p1_v := VBoxContainer.new()
-	p1_v.add_theme_constant_override("separation", 4)
-	_p1_panel.add_child(p1_v)
+	var p1_outer := HBoxContainer.new()
+	p1_outer.add_theme_constant_override("separation", 0)
+	_p1_panel.add_child(p1_outer)
 
-	var p1_hdr := HBoxContainer.new()
-	p1_v.add_child(p1_hdr)
+	_p1_accent_bar = ColorRect.new()
+	_p1_accent_bar.custom_minimum_size = Vector2(4, 0)
+	_p1_accent_bar.color = COL_GOLD
+	p1_outer.add_child(_p1_accent_bar)
+
+	var p1_pad := MarginContainer.new()
+	p1_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p1_pad.add_theme_constant_override("margin_left", 10)
+	p1_pad.add_theme_constant_override("margin_right", 10)
+	p1_pad.add_theme_constant_override("margin_top", 6)
+	p1_pad.add_theme_constant_override("margin_bottom", 6)
+	p1_outer.add_child(p1_pad)
+
+	var p1_row := HBoxContainer.new()
+	p1_row.add_theme_constant_override("separation", 8)
+	p1_pad.add_child(p1_row)
+
+	var p1_info := VBoxContainer.new()
+	p1_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p1_info.add_theme_constant_override("separation", 2)
+	p1_row.add_child(p1_info)
+
+	var p1_top := HBoxContainer.new()
+	p1_top.add_theme_constant_override("separation", 6)
+	p1_info.add_child(p1_top)
+
 	_p1_name_lbl = Label.new()
 	_p1_name_lbl.text = "ИГРОК 1"
-	_p1_name_lbl.add_theme_font_size_override("font_size", 16)
-	_p1_name_lbl.add_theme_color_override("font_color", Color(1.0, 0.94, 0.78))
-	p1_hdr.add_child(_p1_name_lbl)
+	_style_label(_p1_name_lbl, 13, COL_TEXT_PRI, true)
+	p1_top.add_child(_p1_name_lbl)
 
 	_p1_group_lbl = Label.new()
-	_p1_group_lbl.text = " • Открытый стол"
-	_p1_group_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_p1_group_lbl.add_theme_font_size_override("font_size", 13)
-	_p1_group_lbl.add_theme_color_override("font_color", Color(0.75, 0.85, 0.88))
-	p1_hdr.add_child(_p1_group_lbl)
-
-	_p1_score_lbl = Label.new()
-	_p1_score_lbl.text = "0"
-	_p1_score_lbl.add_theme_font_size_override("font_size", 20)
-	_p1_score_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.25))
-	p1_hdr.add_child(_p1_score_lbl)
+	_p1_group_lbl.text = "ОТКРЫТЫЙ"
+	_style_label(_p1_group_lbl, 10, COL_TEXT_SEC, false, true, false)
+	p1_top.add_child(_p1_group_lbl)
 
 	_p1_tray = BallTrayWidget.new()
 	_p1_tray.align_right = false
-	p1_v.add_child(_p1_tray)
+	p1_info.add_child(_p1_tray)
 
-	# Center Turn / Status Pill
-	var center_panel := PanelContainer.new()
-	center_panel.custom_minimum_size = Vector2(310, 0)
-	center_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.88), Color(1, 1, 1, 0.16), 12, 1))
-	top_hbox.add_child(center_panel)
+	_p1_score_lbl = Label.new()
+	_p1_score_lbl.text = "0"
+	_p1_score_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_p1_score_lbl.custom_minimum_size = Vector2(28, 0)
+	_p1_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_p1_score_lbl, 26, COL_GOLD, true)
+	p1_row.add_child(_p1_score_lbl)
 
-	var center_v := VBoxContainer.new()
-	center_v.alignment = BoxContainer.ALIGNMENT_CENTER
-	center_v.add_theme_constant_override("separation", 2)
-	center_panel.add_child(center_v)
+	# --- Center Broadcast Turn Pill ---
+	var center_pill := PanelContainer.new()
+	center_pill.custom_minimum_size = Vector2(236, 62)
+	center_pill.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.88), Color(1, 1, 1, 0.16), 10, 1, 12, 6, 12))
+	scorebug.add_child(center_pill)
+
+	var cv := VBoxContainer.new()
+	cv.alignment = BoxContainer.ALIGNMENT_CENTER
+	cv.add_theme_constant_override("separation", 2)
+	center_pill.add_child(cv)
 
 	_status_lbl = Label.new()
 	_status_lbl.text = "РАЗБОЙ ПИРАМИДЫ"
 	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status_lbl.add_theme_font_size_override("font_size", 15)
-	_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.42))
-	center_v.add_child(_status_lbl)
+	_status_lbl.clip_text = true
+	_style_label(_status_lbl, 12, COL_GOLD, true)
+	cv.add_child(_status_lbl)
 
 	_sub_status_lbl = Label.new()
 	_sub_status_lbl.text = "Поставьте биток за линией дома"
 	_sub_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_sub_status_lbl.add_theme_font_size_override("font_size", 12)
-	_sub_status_lbl.add_theme_color_override("font_color", Color(0.82, 0.88, 0.90))
-	center_v.add_child(_sub_status_lbl)
+	_sub_status_lbl.clip_text = true
+	_style_label(_sub_status_lbl, 11, COL_TEXT_SEC, false, false, false)
+	cv.add_child(_sub_status_lbl)
 
-	# Player 2 / AI Card
+	# --- Player 2 Wing ---
 	_p2_panel = PanelContainer.new()
-	_p2_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_p2_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.78), Color(1, 1, 1, 0.14), 10, 1))
-	top_hbox.add_child(_p2_panel)
+	_p2_panel.custom_minimum_size = Vector2(268, 62)
+	_p2_panel.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_BG, COL_GLASS_BORDER, 10, 1, 0, 0, 12))
+	scorebug.add_child(_p2_panel)
 
-	var p2_v := VBoxContainer.new()
-	p2_v.add_theme_constant_override("separation", 4)
-	_p2_panel.add_child(p2_v)
+	var p2_outer := HBoxContainer.new()
+	p2_outer.add_theme_constant_override("separation", 0)
+	_p2_panel.add_child(p2_outer)
 
-	var p2_hdr := HBoxContainer.new()
-	p2_v.add_child(p2_hdr)
+	var p2_pad := MarginContainer.new()
+	p2_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p2_pad.add_theme_constant_override("margin_left", 10)
+	p2_pad.add_theme_constant_override("margin_right", 10)
+	p2_pad.add_theme_constant_override("margin_top", 6)
+	p2_pad.add_theme_constant_override("margin_bottom", 6)
+	p2_outer.add_child(p2_pad)
+
+	var p2_row := HBoxContainer.new()
+	p2_row.add_theme_constant_override("separation", 8)
+	p2_pad.add_child(p2_row)
+
 	_p2_score_lbl = Label.new()
 	_p2_score_lbl.text = "0"
-	_p2_score_lbl.add_theme_font_size_override("font_size", 20)
-	_p2_score_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.25))
-	p2_hdr.add_child(_p2_score_lbl)
+	_p2_score_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_p2_score_lbl.custom_minimum_size = Vector2(28, 0)
+	_p2_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_p2_score_lbl, 26, COL_GOLD, true)
+	p2_row.add_child(_p2_score_lbl)
+
+	var p2_info := VBoxContainer.new()
+	p2_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p2_info.add_theme_constant_override("separation", 2)
+	p2_row.add_child(p2_info)
+
+	var p2_top := HBoxContainer.new()
+	p2_top.alignment = BoxContainer.ALIGNMENT_END
+	p2_top.add_theme_constant_override("separation", 6)
+	p2_info.add_child(p2_top)
 
 	_p2_group_lbl = Label.new()
-	_p2_group_lbl.text = "Открытый стол • "
-	_p2_group_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_p2_group_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_p2_group_lbl.add_theme_font_size_override("font_size", 13)
-	_p2_group_lbl.add_theme_color_override("font_color", Color(0.75, 0.85, 0.88))
-	p2_hdr.add_child(_p2_group_lbl)
+	_p2_group_lbl.text = "ОТКРЫТЫЙ"
+	_style_label(_p2_group_lbl, 10, COL_TEXT_SEC, false, true, false)
+	p2_top.add_child(_p2_group_lbl)
 
 	_p2_name_lbl = Label.new()
-	_p2_name_lbl.text = "ИИ (ЛЮБИТЕЛЬ)"
-	_p2_name_lbl.add_theme_font_size_override("font_size", 16)
-	_p2_name_lbl.add_theme_color_override("font_color", Color(0.88, 0.92, 0.96))
-	p2_hdr.add_child(_p2_name_lbl)
+	_p2_name_lbl.text = "ИИ"
+	_style_label(_p2_name_lbl, 13, COL_TEXT_PRI, true)
+	p2_top.add_child(_p2_name_lbl)
 
 	_p2_tray = BallTrayWidget.new()
 	_p2_tray.align_right = true
-	p2_v.add_child(_p2_tray)
+	p2_info.add_child(_p2_tray)
 
-	# --- EVENT TOAST BANNER (Upper-center below scoreboard) ---
-	_toast_panel = PanelContainer.new()
-	_toast_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_toast_panel.offset_top = 124
-	_toast_panel.offset_left = -290
-	_toast_panel.offset_right = 290
-	_toast_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.92), Color(0.95, 0.78, 0.25, 0.9), 12, 2))
-	_toast_panel.visible = false
-	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(_toast_panel)
+	_p2_accent_bar = ColorRect.new()
+	_p2_accent_bar.custom_minimum_size = Vector2(4, 0)
+	_p2_accent_bar.color = Color(1, 1, 1, 0.08)
+	p2_outer.add_child(_p2_accent_bar)
 
-	var tv := VBoxContainer.new()
-	tv.alignment = BoxContainer.ALIGNMENT_CENTER
-	tv.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_toast_panel.add_child(tv)
-
-	_toast_title = Label.new()
-	_toast_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast_title.add_theme_font_size_override("font_size", 17)
-	_toast_title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.45))
-	tv.add_child(_toast_title)
-
-	_toast_sub = Label.new()
-	_toast_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast_sub.add_theme_font_size_override("font_size", 13)
-	_toast_sub.add_theme_color_override("font_color", Color(0.90, 0.94, 0.96))
-	tv.add_child(_toast_sub)
-
-	# --- BOTTOM CONTROLS BAR ---
-	var bot_margin := MarginContainer.new()
-	bot_margin.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bot_margin.add_theme_constant_override("margin_left", 16)
-	bot_margin.add_theme_constant_override("margin_right", 16)
-	bot_margin.add_theme_constant_override("margin_bottom", 12)
-	bot_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(bot_margin)
-
-	var bot_hbox := HBoxContainer.new()
-	bot_hbox.add_theme_constant_override("separation", 14)
-	bot_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	bot_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bot_margin.add_child(bot_hbox)
-
-	# Spin (Винт) Panel
-	var spin_panel := PanelContainer.new()
-	spin_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(1, 1, 1, 0.15), 10, 1))
-	bot_hbox.add_child(spin_panel)
-
-	var spin_h := HBoxContainer.new()
-	spin_h.add_theme_constant_override("separation", 10)
-	spin_panel.add_child(spin_h)
-
-	_spin_widget = SpinWidget.new()
-	_spin_widget.spin_changed.connect(_on_spin_widget_changed)
-	spin_h.add_child(_spin_widget)
-
-	var spin_v := VBoxContainer.new()
-	spin_v.alignment = BoxContainer.ALIGNMENT_CENTER
-	spin_h.add_child(spin_v)
-	var spin_hdr := Label.new()
-	spin_hdr.text = "ВИНТ (СПИН)"
-	spin_hdr.add_theme_font_size_override("font_size", 12)
-	spin_hdr.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
-	spin_v.add_child(spin_hdr)
-
-	_spin_info_lbl = Label.new()
-	_spin_info_lbl.text = "Центр (клапштос)\nПКМ — сброс"
-	_spin_info_lbl.add_theme_font_size_override("font_size", 11)
-	_spin_info_lbl.add_theme_color_override("font_color", Color(0.78, 0.84, 0.88))
-	spin_v.add_child(_spin_info_lbl)
-
-	# Chalk (Мел для кия) Panel
-	var chalk_panel := PanelContainer.new()
-	chalk_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(0.32, 0.68, 1.0, 0.32), 10, 1))
-	bot_hbox.add_child(chalk_panel)
-
-	var chalk_v := VBoxContainer.new()
-	chalk_v.alignment = BoxContainer.ALIGNMENT_CENTER
-	chalk_v.add_theme_constant_override("separation", 5)
-	chalk_panel.add_child(chalk_v)
-
-	_chalk_btn = Button.new()
-	_chalk_btn.text = "Мел: 100% [X]"
-	_chalk_btn.custom_minimum_size = Vector2(126, 28)
-	_chalk_btn.add_theme_font_size_override("font_size", 12)
-	_style_button(_chalk_btn, Color(0.10, 0.24, 0.42, 0.94), Color(0.45, 0.82, 1.0))
-	_chalk_btn.pressed.connect(func(): chalk_requested.emit())
-	chalk_v.add_child(_chalk_btn)
-
-	_chalk_bar = ProgressBar.new()
-	_chalk_bar.min_value = 0.0
-	_chalk_bar.max_value = 100.0
-	_chalk_bar.value = 100.0
-	_chalk_bar.show_percentage = false
-	_chalk_bar.custom_minimum_size = Vector2(126, 10)
-	_chalk_bar.add_theme_stylebox_override("background", _make_panel_style(Color(0.10, 0.13, 0.16), Color(1, 1, 1, 0.14), 4, 1))
-	_chalk_bar.add_theme_stylebox_override("fill", _make_panel_style(Color(0.22, 0.64, 1.0), Color(0, 0, 0, 0), 4, 0))
-	chalk_v.add_child(_chalk_bar)
-
-	# Chinese Tiger / Active Upgrade Pill (below scoreboard)
+	# ------------------------------------------------------------------
+	# 2. TIGER CHAOS / UPGRADES TICKER PILL (Only visible in Tiger Mode)
+	# ------------------------------------------------------------------
 	_buff_panel = PanelContainer.new()
 	_buff_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_buff_panel.offset_top = 86
-	_buff_panel.offset_left = -260
-	_buff_panel.offset_right = 260
-	_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
+	_buff_panel.offset_top = 84
+	_buff_panel.offset_left = -285
+	_buff_panel.offset_right = 285
+	_buff_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.08, 0.04, 0.03, 0.86), Color(1.0, 0.65, 0.20, 0.45), 8, 1, 0, 0, 8))
 	_buff_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_buff_panel.visible = false
 	_hud_root.add_child(_buff_panel)
 
+	var buff_h := HBoxContainer.new()
+	buff_h.add_theme_constant_override("separation", 0)
+	buff_h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_buff_panel.add_child(buff_h)
+
+	_buff_accent = ColorRect.new()
+	_buff_accent.custom_minimum_size = Vector2(4, 26)
+	_buff_accent.color = COL_TIGER
+	_buff_accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	buff_h.add_child(_buff_accent)
+
+	var buff_m := MarginContainer.new()
+	buff_m.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buff_m.add_theme_constant_override("margin_left", 10)
+	buff_m.add_theme_constant_override("margin_right", 10)
+	buff_m.add_theme_constant_override("margin_top", 4)
+	buff_m.add_theme_constant_override("margin_bottom", 4)
+	buff_m.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	buff_h.add_child(buff_m)
+
 	_buff_lbl = Label.new()
 	_buff_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_buff_lbl.add_theme_font_size_override("font_size", 13)
-	_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.42))
+	_style_label(_buff_lbl, 12, Color(1.0, 0.86, 0.40), false, true)
 	_buff_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_buff_panel.add_child(_buff_lbl)
+	buff_m.add_child(_buff_lbl)
 
-	# Power Meter & Controls Hint Panel
-	var power_panel := PanelContainer.new()
-	power_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	power_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(1, 1, 1, 0.15), 10, 1))
-	bot_hbox.add_child(power_panel)
+	# ------------------------------------------------------------------
+	# 3. SLIDE-IN BROADCAST TOAST NOTIFICATION
+	# ------------------------------------------------------------------
+	_toast_panel = PanelContainer.new()
+	_toast_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_toast_panel.offset_top = 94
+	_toast_panel.offset_bottom = 94
+	_toast_panel.offset_left = -260
+	_toast_panel.offset_right = 260
+	_toast_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_toast_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.90), Color(1, 1, 1, 0.16), 10, 1, 0, 0, 14))
+	_toast_panel.visible = false
+	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(_toast_panel)
 
-	var pv := VBoxContainer.new()
-	pv.alignment = BoxContainer.ALIGNMENT_CENTER
-	pv.add_theme_constant_override("separation", 6)
-	power_panel.add_child(pv)
+	var toast_h := HBoxContainer.new()
+	toast_h.add_theme_constant_override("separation", 0)
+	toast_h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_panel.add_child(toast_h)
 
-	var ph := HBoxContainer.new()
-	pv.add_child(ph)
-	var plbl := Label.new()
-	plbl.text = "СИЛА УДАРА"
-	plbl.add_theme_font_size_override("font_size", 12)
-	plbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
-	ph.add_child(plbl)
+	_toast_accent = ColorRect.new()
+	_toast_accent.custom_minimum_size = Vector2(4, 0)
+	_toast_accent.color = COL_GOLD
+	_toast_accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_h.add_child(_toast_accent)
 
-	_power_val_lbl = Label.new()
-	_power_val_lbl.text = "0%"
-	_power_val_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_power_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_power_val_lbl.add_theme_font_size_override("font_size", 13)
-	_power_val_lbl.add_theme_color_override("font_color", Color(1, 1, 1))
-	ph.add_child(_power_val_lbl)
+	var toast_m := MarginContainer.new()
+	toast_m.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toast_m.add_theme_constant_override("margin_left", 14)
+	toast_m.add_theme_constant_override("margin_right", 14)
+	toast_m.add_theme_constant_override("margin_top", 8)
+	toast_m.add_theme_constant_override("margin_bottom", 8)
+	toast_m.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_h.add_child(toast_m)
 
-	_power_bar = ProgressBar.new()
-	_power_bar.min_value = 0.0
-	_power_bar.max_value = 100.0
-	_power_bar.value = 0.0
-	_power_bar.show_percentage = false
-	_power_bar.custom_minimum_size = Vector2(220, 18)
-	var pb_bg := _make_panel_style(Color(0.12, 0.14, 0.16), Color(1, 1, 1, 0.15), 6, 1)
-	var pb_fill := _make_panel_style(Color(0.22, 0.82, 0.42), Color(0, 0, 0, 0), 6, 0)
-	_power_bar.add_theme_stylebox_override("background", pb_bg)
-	_power_bar.add_theme_stylebox_override("fill", pb_fill)
-	pv.add_child(_power_bar)
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 2)
+	tv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_m.add_child(tv)
 
-	_hint_lbl = Label.new()
-	_hint_lbl.text = "WASD: ходить вокруг стола | E / ЛКМ: к удару | Зажать ЛКМ назад (или Пробел): удар | Стрелки: винт | Tab: курсор"
-	_hint_lbl.add_theme_font_size_override("font_size", 11)
-	_hint_lbl.add_theme_color_override("font_color", Color(0.74, 0.80, 0.85))
-	pv.add_child(_hint_lbl)
+	_toast_title = Label.new()
+	_toast_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_toast_title, 15, COL_GOLD, true)
+	tv.add_child(_toast_title)
 
-	# --- CENTER CROSSHAIR & 3D ACTION PROMPT (For First-Person Walk Mode) ---
-	_crosshair = Control.new()
+	_toast_sub = Label.new()
+	_toast_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_sub.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_style_label(_toast_sub, 12, Color(0.86, 0.91, 0.95), false, false, false)
+	tv.add_child(_toast_sub)
+
+	# ------------------------------------------------------------------
+	# 4. MINIMALIST CIRCULAR RETICLE (Center screen in WALK_3D)
+	# ------------------------------------------------------------------
+	_crosshair = CrosshairReticle.new()
 	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
-	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair.offset_left = -12
+	_crosshair.offset_right = 12
+	_crosshair.offset_top = -12
+	_crosshair.offset_bottom = 12
 	_crosshair.visible = false
 	_hud_root.add_child(_crosshair)
 
-	_crosshair_dot = ColorRect.new()
-	_crosshair_dot.color = Color(1.0, 0.96, 0.82, 0.88)
-	_crosshair_dot.size = Vector2(6, 6)
-	_crosshair_dot.position = Vector2(-3, -3)
-	_crosshair_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_crosshair.add_child(_crosshair_dot)
-
-	_action_prompt_panel = PanelContainer.new()
-	_action_prompt_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_action_prompt_panel.offset_bottom = -114
-	_action_prompt_panel.offset_top = -148
-	_action_prompt_panel.offset_left = -250
-	_action_prompt_panel.offset_right = 250
-	_action_prompt_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.84), Color(0.95, 0.80, 0.30, 0.65), 10, 1))
-	_action_prompt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_action_prompt_panel.visible = false
-	_hud_root.add_child(_action_prompt_panel)
-
-	_action_prompt_lbl = Label.new()
-	_action_prompt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_action_prompt_lbl.add_theme_font_size_override("font_size", 14)
-	_action_prompt_lbl.add_theme_color_override("font_color", Color(1.0, 0.93, 0.65))
-	_action_prompt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_action_prompt_panel.add_child(_action_prompt_lbl)
-
-	# --- RIGHT-SIDE PRO VERTICAL POWER GAUGE (Clear shot strength + m/s + multiplier!) ---
+	# ------------------------------------------------------------------
+	# 5. RIGHT-SIDE PRO VERTICAL POWER GAUGE (Smoothly fades in/out)
+	# ------------------------------------------------------------------
 	_power_gauge_panel = PanelContainer.new()
 	_power_gauge_panel.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_power_gauge_panel.offset_left = -122
-	_power_gauge_panel.offset_right = -16
-	_power_gauge_panel.offset_top = -195
-	_power_gauge_panel.offset_bottom = 175
-	_power_gauge_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.11, 0.90), Color(0.95, 0.80, 0.30, 0.55), 14, 2))
+	_power_gauge_panel.offset_left = -108
+	_power_gauge_panel.offset_right = -18
+	_power_gauge_panel.offset_top = -190
+	_power_gauge_panel.offset_bottom = 178
+	_power_gauge_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.86), Color(1, 1, 1, 0.16), 14, 1, 10, 10, 14))
 	_power_gauge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_power_gauge_panel.visible = false
 	_hud_root.add_child(_power_gauge_panel)
 
 	var pg_v := VBoxContainer.new()
 	pg_v.alignment = BoxContainer.ALIGNMENT_CENTER
-	pg_v.add_theme_constant_override("separation", 4)
+	pg_v.add_theme_constant_override("separation", 3)
 	pg_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_power_gauge_panel.add_child(pg_v)
 
 	var pg_hdr := Label.new()
 	pg_hdr.text = "СИЛА"
 	pg_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	pg_hdr.add_theme_font_size_override("font_size", 12)
-	pg_hdr.add_theme_color_override("font_color", Color(0.96, 0.84, 0.42))
+	_style_label(pg_hdr, 10, COL_TEXT_SEC, false, true, false)
 	pg_v.add_child(pg_hdr)
 
 	_power_gauge_pct_lbl = Label.new()
 	_power_gauge_pct_lbl.text = "0%"
 	_power_gauge_pct_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_power_gauge_pct_lbl.add_theme_font_size_override("font_size", 22)
-	_power_gauge_pct_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
+	_style_label(_power_gauge_pct_lbl, 22, COL_TEXT_PRI, true)
 	pg_v.add_child(_power_gauge_pct_lbl)
 
 	var pg_center := CenterContainer.new()
@@ -531,207 +613,303 @@ func _build_hud() -> void:
 	_power_gauge_spd_lbl = Label.new()
 	_power_gauge_spd_lbl.text = "0.0 м/с"
 	_power_gauge_spd_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_power_gauge_spd_lbl.add_theme_font_size_override("font_size", 12)
-	_power_gauge_spd_lbl.add_theme_color_override("font_color", Color(0.80, 0.90, 0.96))
+	_style_label(_power_gauge_spd_lbl, 11, Color(0.76, 0.86, 0.94), false, true, false)
 	pg_v.add_child(_power_gauge_spd_lbl)
 
 	_power_gauge_tier_lbl = Label.new()
 	_power_gauge_tier_lbl.text = "ГОТОВ"
 	_power_gauge_tier_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_power_gauge_tier_lbl.add_theme_font_size_override("font_size", 11)
-	_power_gauge_tier_lbl.add_theme_color_override("font_color", Color(0.65, 0.88, 0.72))
+	_style_label(_power_gauge_tier_lbl, 10, COL_EMERALD, true, false, false)
 	pg_v.add_child(_power_gauge_tier_lbl)
 
 	_power_gauge_mult_lbl = Label.new()
 	_power_gauge_mult_lbl.text = ""
 	_power_gauge_mult_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_power_gauge_mult_lbl.add_theme_font_size_override("font_size", 12)
-	_power_gauge_mult_lbl.add_theme_color_override("font_color", Color(1.0, 0.65, 0.22))
+	_style_label(_power_gauge_mult_lbl, 11, COL_TIGER, true, false, false)
 	_power_gauge_mult_lbl.visible = false
 	pg_v.add_child(_power_gauge_mult_lbl)
 
-	# Action Buttons Panel (Upgrades, Camera, Felt, Sound, Rules, Menu)
-	var act_panel := PanelContainer.new()
-	act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(1, 1, 1, 0.15), 10, 1))
-	bot_hbox.add_child(act_panel)
+	# ------------------------------------------------------------------
+	# 6. BOTTOM-LEFT COMPACT TELEMETRY POD (Spin Ball + Chalk Meter)
+	# ------------------------------------------------------------------
+	var bl_panel := PanelContainer.new()
+	bl_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	bl_panel.offset_left = 18
+	bl_panel.offset_bottom = -16
+	bl_panel.offset_top = -108
+	bl_panel.offset_right = 266
+	bl_panel.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_BG, COL_GLASS_BORDER, 12, 1, 10, 8, 12))
+	_hud_root.add_child(bl_panel)
 
-	var act_h := HBoxContainer.new()
-	act_h.add_theme_constant_override("separation", 8)
-	act_panel.add_child(act_h)
+	var bl_h := HBoxContainer.new()
+	bl_h.add_theme_constant_override("separation", 10)
+	bl_h.alignment = BoxContainer.ALIGNMENT_CENTER
+	bl_panel.add_child(bl_h)
+
+	_spin_widget = SpinWidget.new()
+	_spin_widget.spin_changed.connect(_on_spin_widget_changed)
+	bl_h.add_child(_spin_widget)
+
+	var bl_v := VBoxContainer.new()
+	bl_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bl_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	bl_v.add_theme_constant_override("separation", 4)
+	bl_h.add_child(bl_v)
+
+	var spin_hdr := Label.new()
+	spin_hdr.text = "ВИНТ • ПКМ СБРОС"
+	_style_label(spin_hdr, 9, COL_TEXT_SEC, false, true, false)
+	bl_v.add_child(spin_hdr)
+
+	_spin_info_lbl = Label.new()
+	_spin_info_lbl.text = "Центр (клапштос)"
+	_style_label(_spin_info_lbl, 12, COL_TEXT_PRI, false, true, false)
+	bl_v.add_child(_spin_info_lbl)
+
+	_chalk_bar = ProgressBar.new()
+	_chalk_bar.min_value = 0.0
+	_chalk_bar.max_value = 100.0
+	_chalk_bar.value = 100.0
+	_chalk_bar.show_percentage = false
+	_chalk_bar.custom_minimum_size = Vector2(0, 6)
+	_chalk_bar.add_theme_stylebox_override("background", _make_glass(Color(0.08, 0.11, 0.14), Color(1, 1, 1, 0.08), 3, 1, 0, 0, 0))
+	_chalk_bar.add_theme_stylebox_override("fill", _make_glass(COL_CYAN, Color(0, 0, 0, 0), 3, 0, 0, 0, 0))
+	bl_v.add_child(_chalk_bar)
+
+	_chalk_btn = Button.new()
+	_chalk_btn.text = "МЕЛ 100%  [X]"
+	_chalk_btn.custom_minimum_size = Vector2(0, 26)
+	_chalk_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_chalk_btn, Color(0.08, 0.18, 0.30, 0.90), COL_CYAN, 6, 8, 3)
+	_chalk_btn.pressed.connect(func(): chalk_requested.emit())
+	bl_v.add_child(_chalk_btn)
+
+	# ------------------------------------------------------------------
+	# 7. BOTTOM-CENTER CONTEXTUAL ACTION PROMPT PILL
+	# ------------------------------------------------------------------
+	var prompt_wrap := CenterContainer.new()
+	prompt_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	prompt_wrap.offset_bottom = -68
+	prompt_wrap.offset_top = -102
+	prompt_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(prompt_wrap)
+
+	_action_prompt_panel = PanelContainer.new()
+	_action_prompt_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.78), Color(1, 1, 1, 0.14), 18, 1, 16, 6, 8))
+	_action_prompt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_action_prompt_panel.visible = false
+	prompt_wrap.add_child(_action_prompt_panel)
+
+	_action_prompt_lbl = Label.new()
+	_action_prompt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_action_prompt_lbl, 12, Color(0.92, 0.94, 0.96), false, true)
+	_action_prompt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_action_prompt_panel.add_child(_action_prompt_lbl)
+
+	# ------------------------------------------------------------------
+	# 8. BOTTOM-RIGHT COMPACT UTILITY DOCK
+	# ------------------------------------------------------------------
+	var br_panel := PanelContainer.new()
+	br_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	br_panel.offset_right = -18
+	br_panel.offset_bottom = -16
+	br_panel.offset_top = -60
+	br_panel.offset_left = -18
+	br_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	br_panel.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_BG, COL_GLASS_BORDER, 10, 1, 8, 6, 10))
+	_hud_root.add_child(br_panel)
+
+	var br_h := HBoxContainer.new()
+	br_h.alignment = BoxContainer.ALIGNMENT_END
+	br_h.add_theme_constant_override("separation", 6)
+	br_panel.add_child(br_h)
 
 	_upgrades_btn = Button.new()
 	_upgrades_btn.text = "Улучшения [U]"
-	_style_button(_upgrades_btn, Color(0.36, 0.18, 0.06, 0.96), Color(1.0, 0.82, 0.25))
+	_upgrades_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_upgrades_btn, Color(0.32, 0.15, 0.05, 0.94), COL_TIGER, 7, 10, 5)
 	_upgrades_btn.pressed.connect(func(): toggle_upgrades())
 	_upgrades_btn.visible = false
-	act_h.add_child(_upgrades_btn)
+	br_h.add_child(_upgrades_btn)
 
 	_cam_btn = Button.new()
-	_cam_btn.text = "Режим: Ходьба 3D [C]"
-	_style_button(_cam_btn)
+	_cam_btn.text = "Ходьба 3D [C]"
+	_cam_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_cam_btn, Color(0.08, 0.11, 0.15, 0.85), COL_GOLD, 7, 10, 5)
 	_cam_btn.pressed.connect(func(): camera_cycle_requested.emit())
-	act_h.add_child(_cam_btn)
+	br_h.add_child(_cam_btn)
 
 	_felt_btn = Button.new()
 	_felt_btn.text = "Сукно"
-	_style_button(_felt_btn)
+	_felt_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_felt_btn, Color(0.08, 0.11, 0.15, 0.85), COL_EMERALD, 7, 10, 5)
 	_felt_btn.pressed.connect(func(): felt_cycle_requested.emit())
-	act_h.add_child(_felt_btn)
+	br_h.add_child(_felt_btn)
 
 	_mute_btn = Button.new()
-	_mute_btn.text = "Звук: ВКЛ"
-	_style_button(_mute_btn)
+	_mute_btn.text = "Звук"
+	_mute_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_mute_btn, Color(0.08, 0.11, 0.15, 0.85), COL_CYAN, 7, 10, 5)
 	_mute_btn.pressed.connect(_on_mute_pressed)
-	act_h.add_child(_mute_btn)
+	br_h.add_child(_mute_btn)
 
 	var rules_btn := Button.new()
-	rules_btn.text = "Правила [H]"
-	_style_button(rules_btn)
+	rules_btn.text = "[H]"
+	rules_btn.tooltip_text = "Правила и управление [H]"
+	rules_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(rules_btn, Color(0.08, 0.11, 0.15, 0.85), COL_GOLD, 7, 9, 5)
 	rules_btn.pressed.connect(func(): toggle_rules())
-	act_h.add_child(rules_btn)
+	br_h.add_child(rules_btn)
 
 	var menu_btn := Button.new()
 	menu_btn.text = "Пауза [Esc]"
-	_style_button(menu_btn, Color(0.24, 0.14, 0.14, 0.92))
+	menu_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(menu_btn, Color(0.24, 0.09, 0.10, 0.90), COL_CRIMSON, 7, 10, 5)
 	menu_btn.pressed.connect(func(): toggle_pause())
-	act_h.add_child(menu_btn)
+	br_h.add_child(menu_btn)
+
+# ==============================================================================
+# MODERN ASYMMETRIC AAA MAIN MENU (Live 3D Hall Shines on the Right!)
+# ==============================================================================
 
 func _build_start_menu() -> void:
-	_menu_overlay = ColorRect.new()
+	_menu_overlay = Control.new()
 	_menu_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_menu_overlay.color = Color(0.03, 0.05, 0.06, 0.78)
 	add_child(_menu_overlay)
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_menu_overlay.add_child(center)
+	# Cinematic left-to-right gradient scrim so the 3D billiards hall gleams on the right!
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.02, 0.04, 0.06, 0.95))
+	grad.set_color(1, Color(0.02, 0.04, 0.06, 0.12))
+	grad.add_point(0.42, Color(0.02, 0.04, 0.06, 0.86))
+	grad.add_point(0.68, Color(0.02, 0.04, 0.06, 0.34))
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.gradient = grad
+	grad_tex.width = 512
+	grad_tex.height = 4
+	grad_tex.fill_from = Vector2(0.0, 0.5)
+	grad_tex.fill_to = Vector2(1.0, 0.5)
 
-	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(540, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.11, 0.12, 0.96), Color(0.88, 0.72, 0.28, 0.85), 16, 2))
-	center.add_child(card)
+	var bg_tex := TextureRect.new()
+	bg_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg_tex.texture = grad_tex
+	bg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg_tex.stretch_mode = TextureRect.STRETCH_SCALE
+	_menu_overlay.add_child(bg_tex)
+
+	# Left-docked sleek glass command rail
+	var left_margin := MarginContainer.new()
+	left_margin.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	left_margin.offset_right = 472
+	left_margin.add_theme_constant_override("margin_left", 36)
+	left_margin.add_theme_constant_override("margin_right", 20)
+	left_margin.add_theme_constant_override("margin_top", 28)
+	left_margin.add_theme_constant_override("margin_bottom", 26)
+	_menu_overlay.add_child(left_margin)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
-	card.add_child(v)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 8)
+	left_margin.add_child(v)
+
+	# Hero Branding Header
+	var k_tag := Label.new()
+	k_tag.text = "WPA TOURNAMENT EDITION  •  9-FOOT 3D"
+	_style_label(k_tag, 10, COL_GOLD, false, true, false)
+	v.add_child(k_tag)
 
 	var title := Label.new()
-	title.text = "AMERICAN 8-BALL POOL"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.36))
+	title.text = "AMERICAN 8-BALL"
+	_style_label(title, 36, COL_TEXT_PRI, true)
 	v.add_child(title)
 
-	var subtitle := Label.new()
-	subtitle.text = "Официальные правила WPA • 3D физика вращения и винта • Стол 9 футов"
-	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	subtitle.add_theme_font_size_override("font_size", 13)
-	subtitle.add_theme_color_override("font_color", Color(0.76, 0.86, 0.84))
-	v.add_child(subtitle)
+	var gold_line := ColorRect.new()
+	gold_line.custom_minimum_size = Vector2(0, 2)
+	gold_line.color = Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.65)
+	v.add_child(gold_line)
 
-	var sep1 := HSeparator.new()
-	v.add_child(sep1)
+	var mode_hdr := Label.new()
+	mode_hdr.text = "РЕЖИМ ИГРЫ"
+	_style_label(mode_hdr, 10, COL_TEXT_SEC, false, true, false)
+	v.add_child(mode_hdr)
 
-	# Game Mode
-	var mode_lbl := Label.new()
-	mode_lbl.text = "РЕЖИМ ИГРЫ"
-	mode_lbl.add_theme_font_size_override("font_size", 13)
-	mode_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
-	v.add_child(mode_lbl)
+	# 5 Clean AAA Mode Selector Cards
+	var modes_def := [
+		{"id": PoolConstants.GameMode.CLASSIC_AI, "title": "Классика vs ИИ", "desc": "Официальные правила WPA против умного ИИ", "accent": COL_EMERALD},
+		{"id": PoolConstants.GameMode.CLASSIC_2P, "title": "2 Игрока на одном ПК", "desc": "Поочерёдная дуэль за одним экраном", "accent": COL_GOLD},
+		{"id": PoolConstants.GameMode.BRAWL_AI, "title": "Драка киями (Барный хаос)", "desc": "Бейте кием [F], бросайте шары [T], парируйте [ПКМ]!", "accent": COL_CRIMSON},
+		{"id": PoolConstants.GameMode.CHINESE_TIGER_AI, "title": "Китайский бильярд с тигром", "desc": "Тигр, постоянные улучшения [U], наклон стола и экшен!", "accent": COL_TIGER},
+		{"id": PoolConstants.GameMode.LAN, "title": "Игра по локальной сети (LAN)", "desc": "Классика, Драка PvP или Тигр с другом по Wi-Fi / LAN", "accent": COL_CYAN},
+	]
+	_mode_cards.clear()
+	for md in modes_def:
+		var m_id: int = int(md["id"])
+		var acc: Color = md["accent"]
+		var btn := Button.new()
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 44)
+		btn.text = "  %s\n  %s" % [str(md["title"]), str(md["desc"])]
+		btn.add_theme_font_size_override("font_size", 12)
+		var cap_id := m_id
+		btn.pressed.connect(func(): _select_mode(cap_id))
+		v.add_child(btn)
+		_mode_cards[m_id] = {"btn": btn, "accent": acc}
 
-	var mode_grid := GridContainer.new()
-	mode_grid.columns = 2
-	mode_grid.add_theme_constant_override("h_separation", 10)
-	mode_grid.add_theme_constant_override("v_separation", 8)
-	v.add_child(mode_grid)
-
-	_mode_btn_ai = Button.new()
-	_mode_btn_ai.text = "Классика vs ИИ"
-	_mode_btn_ai.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_mode_btn_ai.custom_minimum_size = Vector2(0, 42)
-	_mode_btn_ai.pressed.connect(func(): _select_mode(PoolConstants.GameMode.CLASSIC_AI))
-	mode_grid.add_child(_mode_btn_ai)
-
-	_mode_btn_2p = Button.new()
-	_mode_btn_2p.text = "2 Игрока (ПК)"
-	_mode_btn_2p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_mode_btn_2p.custom_minimum_size = Vector2(0, 42)
-	_mode_btn_2p.pressed.connect(func(): _select_mode(PoolConstants.GameMode.CLASSIC_2P))
-	mode_grid.add_child(_mode_btn_2p)
-
-	_mode_btn_brawl = Button.new()
-	_mode_btn_brawl.text = "Драка киями vs ИИ!"
-	_mode_btn_brawl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_mode_btn_brawl.custom_minimum_size = Vector2(0, 42)
-	_mode_btn_brawl.pressed.connect(func(): _select_mode(PoolConstants.GameMode.BRAWL_AI))
-	mode_grid.add_child(_mode_btn_brawl)
-
-	_mode_btn_lan = Button.new()
-	_mode_btn_lan.text = "По локальной сети (LAN)"
-	_mode_btn_lan.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_mode_btn_lan.custom_minimum_size = Vector2(0, 42)
-	_mode_btn_lan.pressed.connect(func(): _select_mode(PoolConstants.GameMode.LAN))
-	mode_grid.add_child(_mode_btn_lan)
-
-	_mode_btn_tiger = Button.new()
-	_mode_btn_tiger.text = "Китайский бильярд с тигром и улучшениями!"
-	_mode_btn_tiger.custom_minimum_size = Vector2(0, 44)
-	_mode_btn_tiger.add_theme_font_size_override("font_size", 15)
-	_mode_btn_tiger.pressed.connect(func(): _select_mode(PoolConstants.GameMode.CHINESE_TIGER_AI))
-	v.add_child(_mode_btn_tiger)
-
-	# AI Difficulty
-	var diff_lbl := Label.new()
-	diff_lbl.text = "СЛОЖНОСТЬ ИИ"
-	diff_lbl.add_theme_font_size_override("font_size", 13)
-	diff_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
-	v.add_child(diff_lbl)
+	# AI Difficulty Compact Row
+	var diff_hdr := Label.new()
+	diff_hdr.text = "СЛОЖНОСТЬ ИИ"
+	_style_label(diff_hdr, 10, COL_TEXT_SEC, false, true, false)
+	v.add_child(diff_hdr)
 
 	_diff_box = HBoxContainer.new()
-	_diff_box.add_theme_constant_override("separation", 10)
+	_diff_box.add_theme_constant_override("separation", 8)
 	v.add_child(_diff_box)
 
 	var diff_names := ["Новичок", "Любитель", "Профи"]
+	_diff_btns.clear()
 	for i in range(3):
 		var b := Button.new()
 		b.text = diff_names[i]
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.custom_minimum_size = Vector2(0, 38)
+		b.custom_minimum_size = Vector2(0, 34)
+		b.add_theme_font_size_override("font_size", 12)
 		var idx := i
 		b.pressed.connect(func(): _select_diff(idx))
 		_diff_box.add_child(b)
 		_diff_btns.append(b)
 
-	# Felt Color
-	var felt_lbl := Label.new()
-	felt_lbl.text = "ЦВЕТ СУКНА СТОЛА"
-	felt_lbl.add_theme_font_size_override("font_size", 13)
-	felt_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
-	v.add_child(felt_lbl)
+	# Felt Theme Compact Row
+	var felt_hdr := Label.new()
+	felt_hdr.text = "СУКНО СТОЛА"
+	_style_label(felt_hdr, 10, COL_TEXT_SEC, false, true, false)
+	v.add_child(felt_hdr)
 
 	var felt_h := HBoxContainer.new()
-	felt_h.add_theme_constant_override("separation", 10)
+	felt_h.add_theme_constant_override("separation", 8)
 	v.add_child(felt_h)
 
-	var felt_names := ["Классический зелёный", "Турнирный синий", "Королевский бордо"]
+	var felt_names := ["Зелёное", "Синее", "Бордо"]
+	_felt_menu_btns.clear()
 	for i in range(3):
 		var fb := Button.new()
 		fb.text = felt_names[i]
 		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		fb.custom_minimum_size = Vector2(0, 38)
+		fb.custom_minimum_size = Vector2(0, 34)
+		fb.add_theme_font_size_override("font_size", 12)
 		var idx := i
 		fb.pressed.connect(func(): _select_felt(idx))
 		felt_h.add_child(fb)
 		_felt_menu_btns.append(fb)
 
-	var sep2 := HSeparator.new()
-	v.add_child(sep2)
+	var spacer := Control.new()
+	spacer.custom_minimum_size = Vector2(0, 4)
+	v.add_child(spacer)
 
+	# Primary CTA Button
 	_start_btn = Button.new()
 	_start_btn.text = "НАЧАТЬ ПАРТИЮ"
-	_start_btn.custom_minimum_size = Vector2(0, 50)
-	_start_btn.add_theme_font_size_override("font_size", 19)
-	_style_button(_start_btn, Color(0.11, 0.46, 0.25, 0.98), Color(1.0, 0.88, 0.40))
+	_start_btn.custom_minimum_size = Vector2(0, 48)
+	_start_btn.add_theme_font_size_override("font_size", 16)
 	_start_btn.pressed.connect(func():
 		if _selected_mode == PoolConstants.GameMode.LAN:
 			show_lan_lobby(true)
@@ -742,24 +920,37 @@ func _build_start_menu() -> void:
 	)
 	v.add_child(_start_btn)
 
-	var bottom_menu_h := HBoxContainer.new()
-	bottom_menu_h.add_theme_constant_override("separation", 10)
-	v.add_child(bottom_menu_h)
+	# Secondary Footer Row (Rules & Quit)
+	var foot_h := HBoxContainer.new()
+	foot_h.add_theme_constant_override("separation", 8)
+	v.add_child(foot_h)
 
 	var rules_menu_btn := Button.new()
-	rules_menu_btn.text = "Правила и управление"
+	rules_menu_btn.text = "Правила и управление [H]"
 	rules_menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rules_menu_btn.custom_minimum_size = Vector2(0, 38)
-	_style_button(rules_menu_btn)
+	rules_menu_btn.custom_minimum_size = Vector2(0, 36)
+	rules_menu_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(rules_menu_btn, Color(0.07, 0.10, 0.14, 0.85), COL_GOLD)
 	rules_menu_btn.pressed.connect(func(): toggle_rules())
-	bottom_menu_h.add_child(rules_menu_btn)
+	foot_h.add_child(rules_menu_btn)
 
 	var quit_menu_btn := Button.new()
-	quit_menu_btn.text = "Выйти из игры"
-	quit_menu_btn.custom_minimum_size = Vector2(170, 38)
-	_style_button(quit_menu_btn, Color(0.36, 0.12, 0.12, 0.95), Color(1.0, 0.48, 0.44))
+	quit_menu_btn.text = "Выйти"
+	quit_menu_btn.custom_minimum_size = Vector2(116, 36)
+	quit_menu_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(quit_menu_btn, Color(0.26, 0.09, 0.10, 0.90), COL_CRIMSON)
 	quit_menu_btn.pressed.connect(func(): quit_game_requested.emit())
-	bottom_menu_h.add_child(quit_menu_btn)
+	foot_h.add_child(quit_menu_btn)
+
+	# Subtle bottom-right live 3D watermark caption on Main Menu
+	var wm := Label.new()
+	wm.text = "WASD + Shift спринт • Пробел прыжок • X мел • Esc пауза"
+	wm.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	wm.offset_right = -24
+	wm.offset_bottom = -18
+	wm.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_style_label(wm, 11, Color(0.80, 0.86, 0.92, 0.70), false, true)
+	_menu_overlay.add_child(wm)
 
 	_refresh_menu_highlights()
 
@@ -776,65 +967,69 @@ func _select_felt(felt: int) -> void:
 	_refresh_menu_highlights()
 
 func _refresh_menu_highlights() -> void:
-	var sel_col := Color(0.14, 0.42, 0.28, 0.96)
-	var brawl_sel := Color(0.62, 0.16, 0.14, 0.98)
-	var lan_sel := Color(0.12, 0.36, 0.56, 0.98)
-	var tiger_sel := Color(0.72, 0.28, 0.06, 0.98)
-	var def_col := Color(0.14, 0.18, 0.22, 0.92)
-	_style_button(_mode_btn_ai, sel_col if _selected_mode == PoolConstants.GameMode.CLASSIC_AI else def_col)
-	_style_button(_mode_btn_2p, sel_col if _selected_mode == PoolConstants.GameMode.CLASSIC_2P else def_col)
-	_style_button(_mode_btn_brawl, brawl_sel if _selected_mode == PoolConstants.GameMode.BRAWL_AI else Color(0.28, 0.13, 0.13, 0.92), Color(1.0, 0.55, 0.25))
-	_style_button(_mode_btn_lan, lan_sel if _selected_mode == PoolConstants.GameMode.LAN else Color(0.11, 0.20, 0.28, 0.92), Color(0.45, 0.85, 1.0))
-	_style_button(_mode_btn_tiger, tiger_sel if _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI else Color(0.32, 0.16, 0.06, 0.94), Color(1.0, 0.80, 0.25))
+	for m_id in _mode_cards.keys():
+		var info: Dictionary = _mode_cards[m_id]
+		var btn: Button = info["btn"]
+		var acc: Color = info["accent"]
+		var is_sel: bool = (int(m_id) == _selected_mode)
+		var bg := Color(acc.r * 0.24, acc.g * 0.24, acc.b * 0.24, 0.92) if is_sel else Color(0.06, 0.09, 0.13, 0.78)
+		var sb_norm := _make_glass(bg, acc if is_sel else Color(1, 1, 1, 0.11), 9, 2 if is_sel else 1, 12, 6, 6 if is_sel else 2)
+		var sb_hov := _make_glass(bg.lightened(0.08), acc, 9, 2 if is_sel else 1, 12, 6, 8)
+		btn.add_theme_stylebox_override("normal", sb_norm)
+		btn.add_theme_stylebox_override("hover", sb_hov)
+		btn.add_theme_stylebox_override("pressed", sb_hov)
+		btn.add_theme_stylebox_override("focus", sb_hov)
+		btn.add_theme_font_override("font", _font_semi if is_sel else _font_reg)
+		btn.add_theme_color_override("font_color", COL_TEXT_PRI if is_sel else Color(0.76, 0.82, 0.88))
+
 	if _start_btn:
 		if _selected_mode == PoolConstants.GameMode.LAN:
 			_start_btn.text = "ОТКРЫТЬ ЛОББИ LAN"
-			_style_button(_start_btn, Color(0.11, 0.38, 0.58, 0.98), Color(0.55, 0.90, 1.0))
+			_style_button(_start_btn, Color(0.09, 0.36, 0.56, 0.96), COL_CYAN, 10, 14, 10)
 		elif _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI:
-			_start_btn.text = "НАЧАТЬ КИТАЙСКИЙ БИЛЬЯРД"
-			_style_button(_start_btn, Color(0.74, 0.24, 0.08, 0.98), Color(1.0, 0.86, 0.32))
+			_start_btn.text = "ЗАПУСТИТЬ РЕЖИМ С ТИГРОМ"
+			_style_button(_start_btn, Color(0.68, 0.24, 0.06, 0.96), COL_GOLD, 10, 14, 10)
+		elif _selected_mode == PoolConstants.GameMode.BRAWL_AI:
+			_start_btn.text = "НАЧАТЬ ДРАКУ КИЯМИ!"
+			_style_button(_start_btn, Color(0.58, 0.14, 0.14, 0.96), COL_GOLD, 10, 14, 10)
 		else:
 			_start_btn.text = "НАЧАТЬ ПАРТИЮ"
-			_style_button(_start_btn, Color(0.11, 0.46, 0.25, 0.98), Color(1.0, 0.88, 0.40))
+			_style_button(_start_btn, Color(0.10, 0.44, 0.26, 0.96), COL_GOLD, 10, 14, 10)
+		_start_btn.add_theme_font_override("font", _font_bold)
+
 	var uses_ai: bool = (
 		_selected_mode == PoolConstants.GameMode.CLASSIC_AI
 		or _selected_mode == PoolConstants.GameMode.BRAWL_AI
 		or _selected_mode == PoolConstants.GameMode.CHINESE_TIGER_AI
 	)
-	_diff_box.modulate.a = 1.0 if uses_ai else 0.4
+	_diff_box.modulate.a = 1.0 if uses_ai else 0.35
 	for i in range(_diff_btns.size()):
 		_diff_btns[i].disabled = not uses_ai
-		_style_button(_diff_btns[i], sel_col if i == _selected_diff else def_col)
+		var sel := (i == _selected_diff)
+		_style_button(_diff_btns[i], Color(0.12, 0.36, 0.25, 0.94) if sel else Color(0.07, 0.10, 0.14, 0.82), COL_EMERALD if sel else COL_GOLD, 7)
+
+	var felt_accents := [Color(0.14, 0.54, 0.30), Color(0.14, 0.44, 0.68), Color(0.54, 0.14, 0.18)]
 	for i in range(_felt_menu_btns.size()):
-		_style_button(_felt_menu_btns[i], sel_col if i == _selected_felt else def_col)
+		var sel := (i == _selected_felt)
+		var fa: Color = felt_accents[i]
+		_style_button(_felt_menu_btns[i], Color(fa.r, fa.g, fa.b, 0.94) if sel else Color(0.07, 0.10, 0.14, 0.82), fa.lightened(0.3), 7)
 
 func _select_lan_submode(submode: int) -> void:
 	_selected_lan_submode = submode
 	_refresh_lan_submode_buttons()
 
 func _refresh_lan_submode_buttons() -> void:
-	var cols := [
-		Color(0.14, 0.42, 0.28, 0.96),
-		Color(0.62, 0.16, 0.14, 0.98),
-		Color(0.72, 0.28, 0.06, 0.98),
-	]
-	var def_col := Color(0.14, 0.18, 0.22, 0.92)
+	var cols := [Color(0.10, 0.40, 0.26, 0.95), Color(0.58, 0.15, 0.14, 0.95), Color(0.68, 0.26, 0.06, 0.95)]
+	var def_col := Color(0.07, 0.10, 0.14, 0.86)
 	for i in range(_lan_submode_btns.size()):
-		_style_button(_lan_submode_btns[i], cols[i] if i == _selected_lan_submode else def_col, Color(1.0, 0.86, 0.35))
+		_style_button(_lan_submode_btns[i], cols[i] if i == _selected_lan_submode else def_col, COL_GOLD, 7)
 
-func _style_line_edit(le: LineEdit) -> void:
-	var normal := _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(1, 1, 1, 0.22), 8, 1)
-	var focus := _make_panel_style(Color(0.06, 0.10, 0.13, 0.98), Color(0.45, 0.85, 1.0, 0.9), 8, 2)
-	le.add_theme_stylebox_override("normal", normal)
-	le.add_theme_stylebox_override("focus", focus)
-	le.add_theme_stylebox_override("read_only", normal)
-	le.add_theme_color_override("font_color", Color(0.95, 0.97, 0.99))
-	le.add_theme_color_override("font_placeholder_color", Color(0.52, 0.60, 0.66))
+# ==============================================================================
+# LAN LOBBY MODAL
+# ==============================================================================
 
 func _build_lan_lobby_modal() -> void:
-	_lan_overlay = ColorRect.new()
-	_lan_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_lan_overlay.color = Color(0.02, 0.04, 0.06, 0.84)
+	_lan_overlay = _make_modal_backdrop(0.78)
 	_lan_overlay.visible = false
 	add_child(_lan_overlay)
 
@@ -843,8 +1038,8 @@ func _build_lan_lobby_modal() -> void:
 	_lan_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(620, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.10, 0.13, 0.98), Color(0.45, 0.82, 1.0, 0.85), 16, 2))
+	card.custom_minimum_size = Vector2(640, 0)
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_CYAN.r, COL_CYAN.g, COL_CYAN.b, 0.55), 14, 1, 22, 18, 22))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
@@ -854,29 +1049,24 @@ func _build_lan_lobby_modal() -> void:
 	var title := Label.new()
 	title.text = "ИГРА ПО ЛОКАЛЬНОЙ СЕТИ (LAN)"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", Color(0.55, 0.88, 1.0))
+	_style_label(title, 22, COL_CYAN, true)
 	v.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "Играйте с другом по Wi-Fi, локальной сети или на одном ПК (127.0.0.1)"
+	sub.text = "Wi-Fi • Локальная сеть • Прямой IP (127.0.0.1 для теста на одном ПК)"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 12)
-	sub.add_theme_color_override("font_color", Color(0.75, 0.85, 0.90))
+	_style_label(sub, 12, COL_TEXT_SEC, false, false, false)
 	v.add_child(sub)
 
-	v.add_child(HSeparator.new())
-
-	# Player name row
+	# Player name
 	var name_h := HBoxContainer.new()
 	name_h.add_theme_constant_override("separation", 10)
 	v.add_child(name_h)
 
 	var name_lbl := Label.new()
-	name_lbl.text = "ВАШЕ ИМЯ:"
-	name_lbl.custom_minimum_size = Vector2(110, 0)
-	name_lbl.add_theme_font_size_override("font_size", 13)
-	name_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
+	name_lbl.text = "ВАШЕ ИМЯ"
+	name_lbl.custom_minimum_size = Vector2(96, 0)
+	_style_label(name_lbl, 11, COL_GOLD, false, true, false)
 	name_h.add_child(name_lbl)
 
 	var default_user: String = OS.get_environment("USERNAME").strip_edges()
@@ -885,20 +1075,20 @@ func _build_lan_lobby_modal() -> void:
 	_lan_name_edit = LineEdit.new()
 	_lan_name_edit.text = default_user.left(18)
 	_lan_name_edit.max_length = 18
-	_lan_name_edit.placeholder_text = "Введите имя игрока"
+	_lan_name_edit.placeholder_text = "Имя игрока"
 	_lan_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lan_name_edit.custom_minimum_size = Vector2(0, 36)
 	_style_line_edit(_lan_name_edit)
 	name_h.add_child(_lan_name_edit)
 
-	# --- HOST WAITING PANEL ---
+	# Host Waiting Box
 	_lan_waiting_box = VBoxContainer.new()
 	_lan_waiting_box.add_theme_constant_override("separation", 10)
 	_lan_waiting_box.visible = false
 	v.add_child(_lan_waiting_box)
 
 	var wait_panel := PanelContainer.new()
-	wait_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.16, 0.18, 0.95), Color(0.32, 0.88, 0.62, 0.8), 12, 2))
+	wait_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.05, 0.12, 0.12, 0.94), Color(COL_EMERALD.r, COL_EMERALD.g, COL_EMERALD.b, 0.65), 12, 1, 16, 14, 10))
 	_lan_waiting_box.add_child(wait_panel)
 
 	var wv := VBoxContainer.new()
@@ -906,10 +1096,9 @@ func _build_lan_lobby_modal() -> void:
 	wait_panel.add_child(wv)
 
 	var wt := Label.new()
-	wt.text = "СЕРВЕР ЗАПУЩЕН — ОЖИДАНИЕ СОПЕРНИКА..."
+	wt.text = "СЕРВЕР ОТКРЫТ — ОЖИДАНИЕ СОПЕРНИКА..."
 	wt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	wt.add_theme_font_size_override("font_size", 16)
-	wt.add_theme_color_override("font_color", Color(0.45, 0.98, 0.68))
+	_style_label(wt, 15, COL_EMERALD, true)
 	wv.add_child(wt)
 
 	var ip_row := HBoxContainer.new()
@@ -917,8 +1106,8 @@ func _build_lan_lobby_modal() -> void:
 	wv.add_child(ip_row)
 
 	var ip_lbl := Label.new()
-	ip_lbl.text = "Ваш IP в сети:"
-	ip_lbl.add_theme_font_size_override("font_size", 13)
+	ip_lbl.text = "IP в сети:"
+	_style_label(ip_lbl, 12, COL_TEXT_SEC, false, true, false)
 	ip_row.add_child(ip_lbl)
 
 	_lan_ip_display = LineEdit.new()
@@ -930,47 +1119,35 @@ func _build_lan_lobby_modal() -> void:
 
 	var copy_btn := Button.new()
 	copy_btn.text = "Копировать IP"
-	copy_btn.custom_minimum_size = Vector2(125, 34)
-	_style_button(copy_btn, Color(0.14, 0.34, 0.44, 0.96))
+	copy_btn.custom_minimum_size = Vector2(124, 34)
+	_style_button(copy_btn, Color(0.09, 0.28, 0.42, 0.95), COL_CYAN)
 	copy_btn.pressed.connect(func():
 		var first_ip: String = _lan_host_ips[0] if not _lan_host_ips.is_empty() else "127.0.0.1"
 		DisplayServer.clipboard_set(first_ip)
-		set_lan_status("IP скопирован в буфер обмена: " + first_ip, false)
+		set_lan_status("IP скопирован: " + first_ip, false)
 	)
 	ip_row.add_child(copy_btn)
 
 	_lan_waiting_port_lbl = Label.new()
 	_lan_waiting_port_lbl.text = "Порт: 45454"
 	_lan_waiting_port_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lan_waiting_port_lbl.add_theme_font_size_override("font_size", 13)
-	_lan_waiting_port_lbl.add_theme_color_override("font_color", Color(0.85, 0.92, 0.96))
+	_style_label(_lan_waiting_port_lbl, 12, COL_TEXT_PRI, false, true, false)
 	wv.add_child(_lan_waiting_port_lbl)
-
-	var wait_hint := Label.new()
-	wait_hint.text = "Второй игрок в этой же Wi-Fi / LAN сети увидит ваш стол автоматически в списке, либо может подключиться по этому IP и порту."
-	wait_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
-	wait_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	wait_hint.add_theme_font_size_override("font_size", 12)
-	wait_hint.add_theme_color_override("font_color", Color(0.72, 0.84, 0.86))
-	wv.add_child(wait_hint)
 
 	var cancel_host_btn := Button.new()
 	cancel_host_btn.text = "Отменить ожидание"
-	cancel_host_btn.custom_minimum_size = Vector2(0, 40)
-	_style_button(cancel_host_btn, Color(0.36, 0.14, 0.14, 0.95), Color(1.0, 0.50, 0.45))
-	cancel_host_btn.pressed.connect(func():
-		lan_cancel_host_requested.emit()
-	)
+	cancel_host_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(cancel_host_btn, Color(0.30, 0.10, 0.11, 0.94), COL_CRIMSON)
+	cancel_host_btn.pressed.connect(func(): lan_cancel_host_requested.emit())
 	_lan_waiting_box.add_child(cancel_host_btn)
 
-	# --- MAIN LOBBY CONTROLS (Host + Discover + Direct Join) ---
+	# Main Lobby Controls
 	_lan_controls_box = VBoxContainer.new()
 	_lan_controls_box.add_theme_constant_override("separation", 12)
 	v.add_child(_lan_controls_box)
 
-	# 1. Host Game Box (with LAN Game Mode Selector!)
 	var host_panel := PanelContainer.new()
-	host_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.14, 0.92), Color(1, 1, 1, 0.14), 10, 1))
+	host_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.06, 0.09, 0.13, 0.90), COL_GLASS_BORDER, 10, 1, 12, 10, 4))
 	_lan_controls_box.add_child(host_panel)
 
 	var host_v := VBoxContainer.new()
@@ -978,9 +1155,8 @@ func _build_lan_lobby_modal() -> void:
 	host_panel.add_child(host_v)
 
 	var lan_mode_lbl := Label.new()
-	lan_mode_lbl.text = "РЕЖИМ ИГРЫ ПРИ СОЗДАНИИ СЕРВЕРА (ХОСТ):"
-	lan_mode_lbl.add_theme_font_size_override("font_size", 12)
-	lan_mode_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
+	lan_mode_lbl.text = "СОЗДАТЬ СЕРВЕР • ВЫБЕРИТЕ РЕЖИМ"
+	_style_label(lan_mode_lbl, 10, COL_GOLD, false, true, false)
 	host_v.add_child(lan_mode_lbl)
 
 	var lan_mode_h := HBoxContainer.new()
@@ -1002,26 +1178,26 @@ func _build_lan_lobby_modal() -> void:
 	_refresh_lan_submode_buttons()
 
 	var host_h := HBoxContainer.new()
-	host_h.add_theme_constant_override("separation", 10)
+	host_h.add_theme_constant_override("separation", 8)
 	host_v.add_child(host_h)
 
 	var hp_lbl := Label.new()
 	hp_lbl.text = "Порт:"
-	hp_lbl.add_theme_font_size_override("font_size", 13)
+	_style_label(hp_lbl, 12, COL_TEXT_SEC, false, true, false)
 	host_h.add_child(hp_lbl)
 
 	_lan_host_port_edit = LineEdit.new()
 	_lan_host_port_edit.text = str(PoolConstants.LAN_DEFAULT_PORT)
-	_lan_host_port_edit.custom_minimum_size = Vector2(86, 38)
+	_lan_host_port_edit.custom_minimum_size = Vector2(82, 36)
 	_style_line_edit(_lan_host_port_edit)
 	host_h.add_child(_lan_host_port_edit)
 
 	var host_btn := Button.new()
 	host_btn.text = "Создать игру (Хост)"
 	host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	host_btn.custom_minimum_size = Vector2(0, 40)
-	host_btn.add_theme_font_size_override("font_size", 15)
-	_style_button(host_btn, Color(0.11, 0.46, 0.25, 0.98), Color(1.0, 0.88, 0.40))
+	host_btn.custom_minimum_size = Vector2(0, 38)
+	host_btn.add_theme_font_size_override("font_size", 14)
+	_style_button(host_btn, Color(0.10, 0.44, 0.25, 0.96), COL_GOLD)
 	host_btn.pressed.connect(func():
 		var p: int = int(_lan_host_port_edit.text.to_int())
 		if p < 1024 or p > 65535:
@@ -1030,30 +1206,30 @@ func _build_lan_lobby_modal() -> void:
 	)
 	host_h.add_child(host_btn)
 
-	# 2. Auto-Discovered LAN Servers Box
+	# Discovered LAN servers
 	var disc_hdr := HBoxContainer.new()
 	_lan_controls_box.add_child(disc_hdr)
 
 	var disc_lbl := Label.new()
 	disc_lbl.text = "НАЙДЕННЫЕ ИГРЫ В ЛОКАЛЬНОЙ СЕТИ"
 	disc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	disc_lbl.add_theme_font_size_override("font_size", 13)
-	disc_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
+	_style_label(disc_lbl, 10, COL_GOLD, false, true, false)
 	disc_hdr.add_child(disc_lbl)
 
 	var refresh_btn := Button.new()
 	refresh_btn.text = "Обновить"
-	refresh_btn.custom_minimum_size = Vector2(96, 28)
-	_style_button(refresh_btn)
+	refresh_btn.custom_minimum_size = Vector2(92, 26)
+	refresh_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(refresh_btn, Color(0.08, 0.11, 0.15, 0.88), COL_CYAN, 6, 8, 3)
 	refresh_btn.pressed.connect(func(): lan_refresh_requested.emit())
 	disc_hdr.add_child(refresh_btn)
 
 	var list_panel := PanelContainer.new()
-	list_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.04, 0.07, 0.09, 0.95), Color(1, 1, 1, 0.12), 10, 1))
+	list_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.92), COL_GLASS_BORDER, 10, 1, 8, 8, 0))
 	_lan_controls_box.add_child(list_panel)
 
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 118)
+	scroll.custom_minimum_size = Vector2(0, 114)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	list_panel.add_child(scroll)
 
@@ -1062,11 +1238,10 @@ func _build_lan_lobby_modal() -> void:
 	_lan_servers_vbox.add_theme_constant_override("separation", 6)
 	scroll.add_child(_lan_servers_vbox)
 
-	# 3. Direct IP Connect Row
+	# Direct IP Join
 	var direct_lbl := Label.new()
 	direct_lbl.text = "ПРЯМОЕ ПОДКЛЮЧЕНИЕ ПО IP"
-	direct_lbl.add_theme_font_size_override("font_size", 13)
-	direct_lbl.add_theme_color_override("font_color", Color(0.95, 0.82, 0.40))
+	_style_label(direct_lbl, 10, COL_GOLD, false, true, false)
 	_lan_controls_box.add_child(direct_lbl)
 
 	var join_h := HBoxContainer.new()
@@ -1075,22 +1250,22 @@ func _build_lan_lobby_modal() -> void:
 
 	_lan_join_ip_edit = LineEdit.new()
 	_lan_join_ip_edit.text = "127.0.0.1"
-	_lan_join_ip_edit.placeholder_text = "IP (напр. 192.168.1.10)"
+	_lan_join_ip_edit.placeholder_text = "IP хоста (напр. 192.168.1.10)"
 	_lan_join_ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lan_join_ip_edit.custom_minimum_size = Vector2(0, 38)
+	_lan_join_ip_edit.custom_minimum_size = Vector2(0, 36)
 	_style_line_edit(_lan_join_ip_edit)
 	join_h.add_child(_lan_join_ip_edit)
 
 	_lan_join_port_edit = LineEdit.new()
 	_lan_join_port_edit.text = str(PoolConstants.LAN_DEFAULT_PORT)
-	_lan_join_port_edit.custom_minimum_size = Vector2(82, 38)
+	_lan_join_port_edit.custom_minimum_size = Vector2(80, 36)
 	_style_line_edit(_lan_join_port_edit)
 	join_h.add_child(_lan_join_port_edit)
 
 	var join_btn := Button.new()
 	join_btn.text = "Подключиться"
-	join_btn.custom_minimum_size = Vector2(150, 38)
-	_style_button(join_btn, Color(0.11, 0.38, 0.58, 0.98), Color(0.55, 0.90, 1.0))
+	join_btn.custom_minimum_size = Vector2(142, 36)
+	_style_button(join_btn, Color(0.09, 0.34, 0.54, 0.96), COL_CYAN)
 	join_btn.pressed.connect(func():
 		var p: int = int(_lan_join_port_edit.text.to_int())
 		if p < 1024 or p > 65535:
@@ -1100,18 +1275,16 @@ func _build_lan_lobby_modal() -> void:
 	)
 	join_h.add_child(join_btn)
 
-	# Status Label
 	_lan_status_lbl = Label.new()
 	_lan_status_lbl.text = ""
 	_lan_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lan_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_lan_status_lbl.add_theme_font_size_override("font_size", 13)
-	_lan_status_lbl.add_theme_color_override("font_color", Color(0.80, 0.90, 0.94))
+	_style_label(_lan_status_lbl, 12, COL_EMERALD, false, true, false)
 	v.add_child(_lan_status_lbl)
 
 	var back_btn := Button.new()
 	back_btn.text = "Назад в главное меню"
-	back_btn.custom_minimum_size = Vector2(0, 38)
+	back_btn.custom_minimum_size = Vector2(0, 36)
 	_style_button(back_btn)
 	back_btn.pressed.connect(func():
 		show_lan_lobby(false)
@@ -1121,10 +1294,12 @@ func _build_lan_lobby_modal() -> void:
 
 	update_lan_servers([])
 
+# ==============================================================================
+# PAUSE, RULES, UPGRADES, DECISION, AND GAMEOVER MODALS
+# ==============================================================================
+
 func _build_pause_modal() -> void:
-	_pause_overlay = ColorRect.new()
-	_pause_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_pause_overlay.color = Color(0.02, 0.04, 0.05, 0.78)
+	_pause_overlay = _make_modal_backdrop(0.74)
 	_pause_overlay.visible = false
 	add_child(_pause_overlay)
 
@@ -1133,49 +1308,50 @@ func _build_pause_modal() -> void:
 	_pause_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(400, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.11, 0.13, 0.98), Color(0.90, 0.74, 0.28, 0.90), 16, 2))
+	card.custom_minimum_size = Vector2(380, 0)
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.50), 14, 1, 24, 20, 22))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 12)
+	v.add_theme_constant_override("separation", 10)
 	card.add_child(v)
 
 	var title := Label.new()
 	title.text = "ПАУЗА"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 28)
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.36))
+	_style_label(title, 26, COL_GOLD, true)
 	v.add_child(title)
 
 	_pause_sub_lbl = Label.new()
 	_pause_sub_lbl.text = "American 8-Ball Pool"
 	_pause_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_pause_sub_lbl.add_theme_font_size_override("font_size", 13)
-	_pause_sub_lbl.add_theme_color_override("font_color", Color(0.75, 0.85, 0.88))
+	_style_label(_pause_sub_lbl, 12, COL_TEXT_SEC, false, false, false)
 	v.add_child(_pause_sub_lbl)
 
-	v.add_child(HSeparator.new())
+	var sep := ColorRect.new()
+	sep.custom_minimum_size = Vector2(0, 1)
+	sep.color = Color(1, 1, 1, 0.12)
+	v.add_child(sep)
 
 	var resume_btn := Button.new()
 	resume_btn.text = "Продолжить игру"
 	resume_btn.custom_minimum_size = Vector2(0, 44)
-	resume_btn.add_theme_font_size_override("font_size", 16)
-	_style_button(resume_btn, Color(0.11, 0.45, 0.25, 0.98), Color(1.0, 0.88, 0.40))
+	resume_btn.add_theme_font_size_override("font_size", 15)
+	_style_button(resume_btn, Color(0.10, 0.44, 0.25, 0.96), COL_GOLD)
 	resume_btn.pressed.connect(func(): _pause_overlay.visible = false)
 	v.add_child(resume_btn)
 
 	var rules_btn := Button.new()
-	rules_btn.text = "Правила и управление"
-	rules_btn.custom_minimum_size = Vector2(0, 40)
+	rules_btn.text = "Правила и управление [H]"
+	rules_btn.custom_minimum_size = Vector2(0, 38)
 	_style_button(rules_btn)
 	rules_btn.pressed.connect(func(): toggle_rules())
 	v.add_child(rules_btn)
 
 	_pause_menu_btn = Button.new()
 	_pause_menu_btn.text = "В главное меню"
-	_pause_menu_btn.custom_minimum_size = Vector2(0, 40)
-	_style_button(_pause_menu_btn, Color(0.18, 0.22, 0.28, 0.95))
+	_pause_menu_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(_pause_menu_btn)
 	_pause_menu_btn.pressed.connect(func():
 		_pause_overlay.visible = false
 		return_to_menu_requested.emit()
@@ -1184,15 +1360,13 @@ func _build_pause_modal() -> void:
 
 	var quit_btn := Button.new()
 	quit_btn.text = "Выйти из игры"
-	quit_btn.custom_minimum_size = Vector2(0, 42)
-	_style_button(quit_btn, Color(0.38, 0.12, 0.12, 0.96), Color(1.0, 0.48, 0.44))
+	quit_btn.custom_minimum_size = Vector2(0, 40)
+	_style_button(quit_btn, Color(0.30, 0.10, 0.11, 0.95), COL_CRIMSON)
 	quit_btn.pressed.connect(func(): quit_game_requested.emit())
 	v.add_child(quit_btn)
 
 func _build_rules_modal() -> void:
-	_rules_overlay = ColorRect.new()
-	_rules_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_rules_overlay.color = Color(0.02, 0.04, 0.05, 0.82)
+	_rules_overlay = _make_modal_backdrop(0.80)
 	_rules_overlay.visible = false
 	add_child(_rules_overlay)
 
@@ -1201,8 +1375,8 @@ func _build_rules_modal() -> void:
 	_rules_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(680, 520)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.10, 0.12, 0.98), Color(0.88, 0.72, 0.28, 0.9), 14, 2))
+	card.custom_minimum_size = Vector2(700, 520)
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.50), 14, 1, 22, 18, 22))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
@@ -1210,78 +1384,48 @@ func _build_rules_modal() -> void:
 	card.add_child(v)
 
 	var title := Label.new()
-	title.text = "ПРАВИЛА АМЕРИКАНСКОГО БИЛЬЯРДА (WPA 8-BALL)"
+	title.text = "ПРАВИЛА И УПРАВЛЕНИЕ (WPA 8-BALL)"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 20)
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.36))
+	_style_label(title, 20, COL_GOLD, true)
 	v.add_child(title)
 
 	var rt := RichTextLabel.new()
 	rt.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rt.bbcode_enabled = true
-	rt.text = """[b][color=#f4d35e]1. Цель и шары[/color][/b]
-На столе 16 шаров: белый биток, [b]Сплошные (1–7)[/b], [b]Полосатые (9–15)[/b] и чёрная [b]8-ка[/b].
-Нужно забить все 7 шаров своей группы, а затем чисто забить 8-ку в [b]заказанную лузу[/b].
+	rt.add_theme_font_override("normal_font", _font_reg)
+	rt.add_theme_font_override("bold_font", _font_bold)
+	rt.add_theme_font_size_override("normal_font_size", 13)
+	rt.add_theme_font_size_override("bold_font_size", 13)
+	rt.text = """[b][color=#f4d35e]1. Цель и правила WPA 8-Ball[/color][/b]
+Забейте все 7 шаров своей группы ([b]Сплошные 1–7[/b] или [b]Полосатые 9–15[/b]), а затем чисто забейте чёрную [b]8-ку[/b] в [b]заказанную лузу[/b] (клавиши [b]1–6[/b] или [b]Q[/b]). После разбоя стол всегда открыт.
 
-[b][color=#f4d35e]2. Разбой пирамиды[/color][/b]
-• Биток устанавливается за линией дома (левая четверть стола).
-• Для правильного разбоя необходимо забить прицельный шар либо довести до бортов минимум [b]4 прицельных шара[/b].
-• После разбоя [b]стол всегда остаётся открытым[/b] — группы на разбое не закрепляются!
-• Если с разбоя забита 8-ка — это не фол: можно выставить 8-ку на заднюю отметку или перебить.
-• Если биток упал в лузу на разбое, соперник получает [b]биток с руки за линией дома[/b].
+[b][color=#f4d35e]2. Управление (3D от первого лица)[/color][/b]
+• [b]W / A / S / D[/b] + [b]Мышь[/b] — ходьба вокруг стола. [b]Shift[/b] — [b]Спринт[/b]! [b]Пробел[/b] — [b]Прыжок[/b]!
+• [b]X[/b] (или кнопка «МЕЛ») — [b]натереть кий мелком[/b]! На сухом кие при сильном винте возможен кикс.
+• [b]E[/b] или [b]ЛКМ[/b] — встать в стойку удара. В стойке: [b]Shift[/b] — микро-прицел, [b]Зажать ЛКМ назад / Пробел[/b] — удар, [b]ПКМ[/b] — встать.
+• [b]Стрелки[/b] (или шар винта слева внизу) — накат / оттяжка / боковой винт. [b]C[/b] — камера. [b]Tab[/b] — курсор. [b]Esc[/b] — пауза и выход.
 
-[b][color=#f4d35e]3. Открытый стол и выбор групп[/color][/b]
-Пока стол открыт, можно бить первым по любому шару (кроме 8-ки — удар первым в 8-ку является фолом!). Первый чисто забитый шар закрепляет группу (сплошные или полосатые).
+[b][color=#ff7b54]3. Режим «Драка киями» (ИИ и LAN PvP)[/color][/b]
+• [b]F[/b] — удар кием, [b]T[/b] — взять/бросить шар, [b]G[/b] — бросить мелок, [b]ПКМ[/b] — блок и отражение летящих шаров!
 
-[b][color=#f4d35e]4. Фолы (Биток с руки)[/color][/b]
-• Биток упал в лузу (скрэтч) или не коснулся ни одного шара.
-• Первое касание по чужому шару или по 8-ке раньше времени.
-• После касания ни один шар не забит и ни один шар не коснулся борта.
-При фоле ход переходит сопернику, и он ставит биток [b]в любое место стола[/b].
+[b][color=#ffb833]4. Режим «Китайский бильярд с тигром и улучшениями»[/color][/b]
+• Собирайте [b]Сферы Ци[/b] на столе и гладьте [b]Тигра [V][/b] — все 8 видов улучшений [b]постоянные и стакаются[/b] всю игру!
+• Нажмите [b]U[/b], чтобы открыть окно всех ваших улучшений и множителей.
+• Периодически происходят хаос-события: наклон и подъём стола, воронка в кучу, подброс стола, огненный пинбол, удар лапой тигра и звездопад сфер!
 
-[b][color=#f4d35e]5. Удар по 8-ке (Победа / Поражение)[/color][/b]
-• Перед ударом по 8-ке обязательно [b]кликните по лузе[/b] (или нажмите клавиши 1–6), чтобы заказать её.
-• Забитие 8-ки раньше времени, в незаказанную лузу или с фолом (например, вместе с битком) = [b]мгновенное поражение[/b].
-
-[b][color=#f4d35e]6. Управление (3D от первого лица)[/color][/b]
-• [b]W / A / S / D[/b] + [b]Мышь[/b] — ходить вокруг стола. [b]Shift[/b] — [b]Спринт[/b]! [b]Пробел[/b] (при ходьбе) — [b]Прыжок[/b]!
-• [b]X[/b] (или кнопка «Мел») — [b]натереть кий мелком[/b]! Без мела при сильном винте возможен кикс (соскальзывание наклейки).
-• [b]E[/b] или [b]ЛКМ[/b] — наклониться к битку в стойку для удара (по направлению вашего взгляда!).
-• В стойке: [b]Мышь влево/вправо[/b] — точный прицел ([b]Shift[/b] — микро-прицел), [b]Мышь вверх/вниз[/b] или [b]Колёсико[/b] — высота обзора.
-• [b]Зажать ЛКМ и потянуть мышь назад → отпустить[/b] (или [b]Пробел[/b] в стойке) — удар. [b]ПКМ[/b] — отмена удара / встать.
-• [b]Стрелки[/b] (или виджет винта) — накат / оттяжка / боковой винт ([b]Backspace[/b] — сброс).
-• [b]1–6[/b] (или [b]Q[/b] глядя на лузу) — заказ лузы для 8-ки. [b]Tab[/b] — курсор. [b]C[/b] — камера (Ходьба 3D / Орбита 3D).
-
-[b][color=#ff7b54]7. Режим «Драка киями» (Барный хаос — ИИ и LAN PvP!)[/color][/b]
-• [b]F[/b] (или [b]ЛКМ[/b] глядя на соперника) — удар кием! Оглушает соперника, сбивает прицел и сметает шары на столе. 2 быстрых удара валят с ног!
-• [b]T[/b] — схватить бильярдный шар со стола в руку; повторно [b]T[/b] (или [b]ЛКМ[/b]) — [b]швырнуть шар[/b] прямо в соперника (нокдаун!) или в пирамиду!
-• [b]G[/b] — бросить синий мелок.
-• [b]ПКМ[/b] (удерживать при ходьбе) — блок и парирование кием! Отбивает удары и [b]отражает летящие шары обратно[/b]!
-
-[b][color=#ffb833]8. Режим «Китайский бильярд с тигром и улучшениями»[/color][/b]
-• Вокруг стола бродит [b]Императорский Тигр[/b] среди светящихся китайских фонарей! Он периодически рычит и может ударить лапой по борту.
-• Подойдите к тигру и нажмите [b]V[/b], чтобы [b]погладить тигра[/b] — он замурчит и даст вам случайное мощное улучшение!
-• На сукне появляются золотые [b]Сферы Ци[/b] — пробейте по ним битком или шаром, чтобы получить одно из 5 улучшений:
-  — [b]Огонь Дракона[/b] (+35% к силе удара), [b]Нефритовый прицел[/b] (удлинённая линия прицела), [b]Магнит луз[/b] (лузы притягивают шары), [b]Двойной ход Ци[/b] (промах без фола сохраняет ход), [b]Ледяной щит битка[/b] (спасает биток от падения в лузу!).
-
-[b][color=#5ecbff]9. Игра по локальной сети (LAN) и выход[/color][/b]
-• В главном меню выберите [b]«По локальной сети (LAN)»[/b] → [b]«Открыть лобби LAN»[/b].
-• Хост выбирает режим ([b]Классика 8-Ball[/b], [b]Драка киями PvP[/b] или [b]Китайский с тигром[/b]) и запускает сервер.
-• Второй игрок в той же Wi-Fi/LAN сети находит стол в списке или вводит IP хоста (порт [b]45454[/b]).
-• Нажмите [b]Esc[/b], чтобы открыть меню паузы, вернуться в главное меню или выйти из игры."""
+[b][color=#5ecbff]5. Локальная сеть (LAN)[/color][/b]
+• Хост выбирает режим ([b]Классика[/b], [b]Драка PvP[/b] или [b]Тигр[/b]) и открывает сервер. Друг в той же сети видит стол автоматически или подключается по IP (порт [b]45454[/b])."""
 	v.add_child(rt)
 
 	var close_btn := Button.new()
-	close_btn.text = "Понятно — закрыть"
-	close_btn.custom_minimum_size = Vector2(0, 40)
-	_style_button(close_btn, Color(0.11, 0.42, 0.24, 0.96))
+	close_btn.text = "Закрыть [H / Esc]"
+	close_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(close_btn, Color(0.10, 0.42, 0.25, 0.96), COL_GOLD)
 	close_btn.pressed.connect(func(): _rules_overlay.visible = false)
 	v.add_child(close_btn)
 
 func _build_upgrades_modal() -> void:
-	_upgrades_overlay = ColorRect.new()
-	_upgrades_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_upgrades_overlay.color = Color(0.02, 0.04, 0.06, 0.82)
+	_upgrades_overlay = _make_modal_backdrop(0.80)
 	_upgrades_overlay.visible = false
 	add_child(_upgrades_overlay)
 
@@ -1291,7 +1435,7 @@ func _build_upgrades_modal() -> void:
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(720, 480)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.08, 0.11, 0.98), Color(1.0, 0.78, 0.24, 0.92), 16, 2))
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_TIGER.r, COL_TIGER.g, COL_TIGER.b, 0.65), 14, 1, 22, 18, 22))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
@@ -1301,29 +1445,25 @@ func _build_upgrades_modal() -> void:
 	var title := Label.new()
 	title.text = "ПОСТОЯННЫЕ УЛУЧШЕНИЯ ИГРОКОВ"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+	_style_label(title, 20, COL_GOLD, true)
 	v.add_child(title)
 
 	_upgrades_chaos_lbl = Label.new()
-	_upgrades_chaos_lbl.text = "Все улучшения складываются и остаются навсегда на всю игру! Собирайте Сферы Ци и гладьте Тигра [V]."
+	_upgrades_chaos_lbl.text = "Улучшения сохраняются и складываются всю игру! Собирайте Сферы Ци и гладьте Тигра [V]."
 	_upgrades_chaos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_upgrades_chaos_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_upgrades_chaos_lbl.add_theme_font_size_override("font_size", 12)
-	_upgrades_chaos_lbl.add_theme_color_override("font_color", Color(0.84, 0.90, 0.94))
+	_style_label(_upgrades_chaos_lbl, 12, COL_TEXT_SEC, false, false, false)
 	v.add_child(_upgrades_chaos_lbl)
-
-	v.add_child(HSeparator.new())
 
 	var cols := HBoxContainer.new()
 	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cols.add_theme_constant_override("separation", 14)
+	cols.add_theme_constant_override("separation", 12)
 	v.add_child(cols)
 
 	# Player 1 column
 	var p1_card := PanelContainer.new()
 	p1_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	p1_card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(1.0, 0.80, 0.28, 0.45), 10, 1))
+	p1_card.add_theme_stylebox_override("panel", _make_glass(Color(0.04, 0.06, 0.09, 0.92), Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.35), 10, 1, 10, 10, 0))
 	cols.add_child(p1_card)
 
 	var p1_v := VBoxContainer.new()
@@ -1333,8 +1473,7 @@ func _build_upgrades_modal() -> void:
 	_upgrades_p1_title = Label.new()
 	_upgrades_p1_title.text = "ИГРОК 1"
 	_upgrades_p1_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_upgrades_p1_title.add_theme_font_size_override("font_size", 16)
-	_upgrades_p1_title.add_theme_color_override("font_color", Color(1.0, 0.92, 0.56))
+	_style_label(_upgrades_p1_title, 15, COL_GOLD, true)
 	p1_v.add_child(_upgrades_p1_title)
 
 	var p1_scroll := ScrollContainer.new()
@@ -1350,7 +1489,7 @@ func _build_upgrades_modal() -> void:
 	# Player 2 column
 	var p2_card := PanelContainer.new()
 	p2_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	p2_card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(0.42, 0.80, 1.0, 0.45), 10, 1))
+	p2_card.add_theme_stylebox_override("panel", _make_glass(Color(0.04, 0.06, 0.09, 0.92), Color(COL_CYAN.r, COL_CYAN.g, COL_CYAN.b, 0.35), 10, 1, 10, 10, 0))
 	cols.add_child(p2_card)
 
 	var p2_v := VBoxContainer.new()
@@ -1360,8 +1499,7 @@ func _build_upgrades_modal() -> void:
 	_upgrades_p2_title = Label.new()
 	_upgrades_p2_title.text = "ИГРОК 2"
 	_upgrades_p2_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_upgrades_p2_title.add_theme_font_size_override("font_size", 16)
-	_upgrades_p2_title.add_theme_color_override("font_color", Color(0.65, 0.90, 1.0))
+	_style_label(_upgrades_p2_title, 15, COL_CYAN, true)
 	p2_v.add_child(_upgrades_p2_title)
 
 	var p2_scroll := ScrollContainer.new()
@@ -1376,15 +1514,13 @@ func _build_upgrades_modal() -> void:
 
 	var close_upg := Button.new()
 	close_upg.text = "Закрыть [U / Esc]"
-	close_upg.custom_minimum_size = Vector2(0, 40)
-	_style_button(close_upg, Color(0.11, 0.44, 0.25, 0.96), Color(1.0, 0.88, 0.40))
+	close_upg.custom_minimum_size = Vector2(0, 38)
+	_style_button(close_upg, Color(0.10, 0.42, 0.25, 0.96), COL_GOLD)
 	close_upg.pressed.connect(func(): _upgrades_overlay.visible = false)
 	v.add_child(close_upg)
 
 func _build_decision_modal() -> void:
-	_decision_overlay = ColorRect.new()
-	_decision_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_decision_overlay.color = Color(0.02, 0.04, 0.05, 0.72)
+	_decision_overlay = _make_modal_backdrop(0.72)
 	_decision_overlay.visible = false
 	add_child(_decision_overlay)
 
@@ -1394,7 +1530,7 @@ func _build_decision_modal() -> void:
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(480, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.11, 0.13, 0.97), Color(0.95, 0.78, 0.25, 0.9), 14, 2))
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.65), 14, 1, 22, 18, 22))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
@@ -1403,24 +1539,23 @@ func _build_decision_modal() -> void:
 
 	_decision_title = Label.new()
 	_decision_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_decision_title.add_theme_font_size_override("font_size", 22)
-	_decision_title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.36))
+	_style_label(_decision_title, 20, COL_GOLD, true)
 	v.add_child(_decision_title)
 
 	_decision_desc = Label.new()
 	_decision_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_decision_desc.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_decision_desc.add_theme_font_size_override("font_size", 14)
+	_style_label(_decision_desc, 13, COL_TEXT_PRI, false, false, false)
 	v.add_child(_decision_desc)
 
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 12)
+	h.add_theme_constant_override("separation", 10)
 	v.add_child(h)
 
 	_decision_btn_a = Button.new()
 	_decision_btn_a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_decision_btn_a.custom_minimum_size = Vector2(0, 44)
-	_style_button(_decision_btn_a, Color(0.12, 0.42, 0.25, 0.96))
+	_decision_btn_a.custom_minimum_size = Vector2(0, 42)
+	_style_button(_decision_btn_a, Color(0.10, 0.42, 0.25, 0.96), COL_GOLD)
 	_decision_btn_a.pressed.connect(func():
 		_decision_overlay.visible = false
 		decision_chosen.emit(_decision_choice_a)
@@ -1429,8 +1564,8 @@ func _build_decision_modal() -> void:
 
 	_decision_btn_b = Button.new()
 	_decision_btn_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_decision_btn_b.custom_minimum_size = Vector2(0, 44)
-	_style_button(_decision_btn_b, Color(0.18, 0.24, 0.34, 0.96))
+	_decision_btn_b.custom_minimum_size = Vector2(0, 42)
+	_style_button(_decision_btn_b, Color(0.12, 0.22, 0.34, 0.96), COL_CYAN)
 	_decision_btn_b.pressed.connect(func():
 		_decision_overlay.visible = false
 		decision_chosen.emit(_decision_choice_b)
@@ -1438,9 +1573,7 @@ func _build_decision_modal() -> void:
 	h.add_child(_decision_btn_b)
 
 func _build_gameover_modal() -> void:
-	_gameover_overlay = ColorRect.new()
-	_gameover_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_gameover_overlay.color = Color(0.02, 0.04, 0.05, 0.76)
+	_gameover_overlay = _make_modal_backdrop(0.76)
 	_gameover_overlay.visible = false
 	add_child(_gameover_overlay)
 
@@ -1450,34 +1583,33 @@ func _build_gameover_modal() -> void:
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(460, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.11, 0.13, 0.97), Color(0.95, 0.80, 0.30, 0.95), 16, 2))
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.72), 14, 1, 24, 20, 24))
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
+	v.add_theme_constant_override("separation", 12)
 	card.add_child(v)
 
 	_gameover_title = Label.new()
 	_gameover_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_gameover_title.add_theme_font_size_override("font_size", 26)
-	_gameover_title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.35))
+	_style_label(_gameover_title, 24, COL_GOLD, true)
 	v.add_child(_gameover_title)
 
 	_gameover_desc = Label.new()
 	_gameover_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_gameover_desc.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_gameover_desc.add_theme_font_size_override("font_size", 15)
+	_style_label(_gameover_desc, 14, COL_TEXT_PRI, false, false, false)
 	v.add_child(_gameover_desc)
 
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 12)
+	h.add_theme_constant_override("separation", 10)
 	v.add_child(h)
 
 	var again_btn := Button.new()
 	again_btn.text = "Новая партия"
 	again_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	again_btn.custom_minimum_size = Vector2(0, 44)
-	_style_button(again_btn, Color(0.11, 0.45, 0.25, 0.98))
+	again_btn.custom_minimum_size = Vector2(0, 42)
+	_style_button(again_btn, Color(0.10, 0.44, 0.25, 0.96), COL_GOLD)
 	again_btn.pressed.connect(func():
 		_gameover_overlay.visible = false
 		new_rack_requested.emit()
@@ -1487,7 +1619,7 @@ func _build_gameover_modal() -> void:
 	var menu_btn := Button.new()
 	menu_btn.text = "Главное меню"
 	menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	menu_btn.custom_minimum_size = Vector2(0, 44)
+	menu_btn.custom_minimum_size = Vector2(0, 42)
 	_style_button(menu_btn)
 	menu_btn.pressed.connect(func():
 		_gameover_overlay.visible = false
@@ -1497,12 +1629,14 @@ func _build_gameover_modal() -> void:
 
 	var quit_go_btn := Button.new()
 	quit_go_btn.text = "Выйти из игры"
-	quit_go_btn.custom_minimum_size = Vector2(0, 38)
-	_style_button(quit_go_btn, Color(0.36, 0.12, 0.12, 0.95), Color(1.0, 0.48, 0.44))
+	quit_go_btn.custom_minimum_size = Vector2(0, 36)
+	_style_button(quit_go_btn, Color(0.30, 0.10, 0.11, 0.94), COL_CRIMSON)
 	quit_go_btn.pressed.connect(func(): quit_game_requested.emit())
 	v.add_child(quit_go_btn)
 
-# --- PUBLIC API ---
+# ==============================================================================
+# PUBLIC API (100% compatible with Main.gd)
+# ==============================================================================
 
 func show_menu(visible_flag: bool) -> void:
 	_menu_overlay.visible = visible_flag
@@ -1512,6 +1646,9 @@ func show_menu(visible_flag: bool) -> void:
 		_decision_overlay.visible = false
 		_gameover_overlay.visible = false
 		_lan_overlay.visible = false
+		_gauge_target_visible = false
+		_gauge_alpha = 0.0
+		_power_gauge_panel.visible = false
 	_hud_root.visible = not visible_flag
 
 func show_lan_lobby(visible_flag: bool) -> void:
@@ -1547,7 +1684,7 @@ func set_lan_hosting_state(hosting: bool, port: int = PoolConstants.LAN_DEFAULT_
 func set_lan_status(text: String, is_error: bool = false) -> void:
 	if _lan_status_lbl:
 		_lan_status_lbl.text = text
-		_lan_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.48, 0.44) if is_error else Color(0.75, 0.94, 0.85))
+		_lan_status_lbl.add_theme_color_override("font_color", COL_CRIMSON.lightened(0.2) if is_error else COL_EMERALD.lightened(0.2))
 
 func update_lan_servers(servers: Array[Dictionary]) -> void:
 	if not _lan_servers_vbox:
@@ -1562,14 +1699,13 @@ func update_lan_servers(servers: Array[Dictionary]) -> void:
 		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 		empty_lbl.custom_minimum_size = Vector2(0, 72)
 		empty_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		empty_lbl.add_theme_font_size_override("font_size", 13)
-		empty_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.78))
+		_style_label(empty_lbl, 12, COL_TEXT_SEC, false, false, false)
 		_lan_servers_vbox.add_child(empty_lbl)
 		return
 
 	for srv in servers:
 		var row_panel := PanelContainer.new()
-		row_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.09, 0.14, 0.18, 0.95), Color(0.42, 0.78, 0.96, 0.45), 8, 1))
+		row_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.07, 0.11, 0.15, 0.94), Color(COL_CYAN.r, COL_CYAN.g, COL_CYAN.b, 0.35), 8, 1, 10, 7, 0))
 		_lan_servers_vbox.add_child(row_panel)
 
 		var row := HBoxContainer.new()
@@ -1590,20 +1726,18 @@ func update_lan_servers(servers: Array[Dictionary]) -> void:
 
 		var title_l := Label.new()
 		title_l.text = "%s  (%s:%d)" % [h_name, ip_str, port_num]
-		title_l.add_theme_font_size_override("font_size", 14)
-		title_l.add_theme_color_override("font_color", Color(1.0, 0.95, 0.80))
+		_style_label(title_l, 13, COL_TEXT_PRI, true, false, false)
 		info_v.add_child(title_l)
 
 		var sub_l := Label.new()
 		sub_l.text = "%s • Сукно: %s" % [mode_str, str(felt_cols["name"])]
-		sub_l.add_theme_font_size_override("font_size", 11)
-		sub_l.add_theme_color_override("font_color", Color(0.70, 0.82, 0.88))
+		_style_label(sub_l, 11, COL_TEXT_SEC, false, false, false)
 		info_v.add_child(sub_l)
 
 		var join_row_btn := Button.new()
 		join_row_btn.text = "Войти"
-		join_row_btn.custom_minimum_size = Vector2(96, 36)
-		_style_button(join_row_btn, Color(0.11, 0.46, 0.25, 0.98), Color(1.0, 0.88, 0.40))
+		join_row_btn.custom_minimum_size = Vector2(88, 34)
+		_style_button(join_row_btn, Color(0.10, 0.44, 0.25, 0.96), COL_GOLD)
 		var cap_ip := ip_str
 		var cap_port := port_num
 		join_row_btn.pressed.connect(func():
@@ -1630,6 +1764,9 @@ func is_pause_open() -> bool:
 func is_rules_open() -> bool:
 	return _rules_overlay != null and _rules_overlay.visible
 
+func toggle_rules() -> void:
+	_rules_overlay.visible = not _rules_overlay.visible
+
 func toggle_upgrades() -> void:
 	if _upgrades_overlay:
 		_upgrades_overlay.visible = not _upgrades_overlay.visible
@@ -1651,16 +1788,15 @@ func close_gameover_modal() -> void:
 func is_any_modal_open() -> bool:
 	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible
 
-func toggle_rules() -> void:
-	_rules_overlay.visible = not _rules_overlay.visible
-
-func show_toast(title: String, subtitle: String, is_foul: bool = false, duration: float = 3.2) -> void:
+func show_toast(title: String, subtitle: String, is_foul: bool = false, duration: float = 3.0) -> void:
 	_toast_title.text = title
 	_toast_sub.text = subtitle
-	var border_col := Color(0.95, 0.28, 0.24, 0.95) if is_foul else Color(0.95, 0.78, 0.25, 0.90)
-	_toast_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.94), border_col, 12, 2))
-	_toast_title.add_theme_color_override("font_color", Color(1.0, 0.48, 0.44) if is_foul else Color(1.0, 0.90, 0.45))
-	_toast_panel.modulate.a = 1.0
+	var acc := COL_CRIMSON if is_foul else COL_GOLD
+	_toast_accent.color = acc
+	_toast_title.add_theme_color_override("font_color", COL_CRIMSON.lightened(0.28) if is_foul else COL_GOLD)
+	_toast_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.05, 0.08, 0.92), Color(acc.r, acc.g, acc.b, 0.45), 10, 1, 0, 0, 14))
+	_toast_slide = 0.0
+	_toast_panel.modulate.a = 0.0
 	_toast_panel.visible = true
 	_toast_timer = duration
 
@@ -1697,20 +1833,17 @@ func update_scoreboard(p1_name: String, p2_name: String, rules: PoolRules, physi
 	_p1_score_lbl.text = str(rules.player_wins[0])
 	_p2_score_lbl.text = str(rules.player_wins[1])
 
-	var g0 := rules.player_groups[0]
-	var g1 := rules.player_groups[1]
-	_p1_group_lbl.text = " • " + _group_name_ru(g0)
-	_p2_group_lbl.text = _group_name_ru(g1) + " • "
+	_p1_group_lbl.text = _group_name_short(rules.player_groups[0])
+	_p2_group_lbl.text = _group_name_short(rules.player_groups[1])
 
-	# Remaining balls tray (shows 8-ball when group cleared!)
 	_p1_tray.set_balls(_get_tray_balls(physics, rules, 0))
 	_p2_tray.set_balls(_get_tray_balls(physics, rules, 1))
 
-	# Highlight active player border
-	var active_sb := _make_panel_style(Color(0.08, 0.13, 0.14, 0.92), Color(0.96, 0.78, 0.26, 0.95), 10, 2)
-	var idle_sb := _make_panel_style(Color(0.06, 0.09, 0.11, 0.76), Color(1, 1, 1, 0.14), 10, 1)
-	_p1_panel.add_theme_stylebox_override("panel", active_sb if rules.current_player == 0 else idle_sb)
-	_p2_panel.add_theme_stylebox_override("panel", active_sb if rules.current_player == 1 else idle_sb)
+	var p1_active: bool = (rules.current_player == 0)
+	_p1_accent_bar.color = COL_GOLD if p1_active else Color(1, 1, 1, 0.08)
+	_p2_accent_bar.color = COL_GOLD if not p1_active else Color(1, 1, 1, 0.08)
+	_p1_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.05, 0.08, 0.11, 0.90) if p1_active else COL_GLASS_BG, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.50) if p1_active else COL_GLASS_BORDER, 10, 1, 0, 0, 12))
+	_p2_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.05, 0.08, 0.11, 0.90) if not p1_active else COL_GLASS_BG, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.50) if not p1_active else COL_GLASS_BORDER, 10, 1, 0, 0, 12))
 
 func _get_tray_balls(physics: PoolPhysics, rules: PoolRules, player_idx: int) -> Array[int]:
 	var grp := rules.player_groups[player_idx]
@@ -1723,19 +1856,20 @@ func _get_tray_balls(physics: PoolPhysics, rules: PoolRules, player_idx: int) ->
 		return []
 	return rem
 
-func _group_name_ru(grp: int) -> String:
+func _group_name_short(grp: int) -> String:
 	match grp:
-		PoolConstants.BallGroup.SOLIDS: return "Сплошные (1–7)"
-		PoolConstants.BallGroup.STRIPES: return "Полосатые (9–15)"
-		_: return "Открытый стол"
+		PoolConstants.BallGroup.SOLIDS: return "• СПЛОШНЫЕ"
+		PoolConstants.BallGroup.STRIPES: return "• ПОЛОСАТЫЕ"
+		_: return "• ОТКРЫТЫЙ"
 
 func update_status(main_txt: String, sub_txt: String) -> void:
 	_status_lbl.text = main_txt
 	_sub_status_lbl.text = sub_txt
 
 func set_power_gauge_visible(show_flag: bool) -> void:
-	if _power_gauge_panel:
-		_power_gauge_panel.visible = show_flag
+	_gauge_target_visible = show_flag
+	if show_flag and not _power_gauge_panel.visible:
+		_power_gauge_panel.visible = true
 
 func update_power(power_01: float, power_mult: float = 1.0) -> void:
 	var p: float = clampf(power_01, 0.0, 1.0)
@@ -1745,24 +1879,16 @@ func update_power(power_01: float, power_mult: float = 1.0) -> void:
 		var curved_p: float = pow(clampf(p, 0.02, 1.0), 1.32)
 		speed_mps = lerpf(PoolConstants.MIN_SHOT_SPEED, PoolConstants.MAX_SHOT_SPEED, curved_p) * maxf(0.5, power_mult)
 
-	_power_bar.value = float(pct)
-	if power_mult > 1.02:
-		_power_val_lbl.text = "%d%%  (%.1f м/с • ×%.2f)" % [pct, speed_mps, power_mult]
-	else:
-		_power_val_lbl.text = "%d%%  (%.1f м/с)" % [pct, speed_mps]
-
-	# Shift fill bar color green -> gold -> crimson as power rises
-	var col := Color(0.22, 0.82, 0.42).lerp(Color(0.98, 0.78, 0.18), clampf(p * 1.6, 0.0, 1.0))
+	var col := Color(0.16, 0.86, 0.54).lerp(Color(0.98, 0.82, 0.22), clampf(p * 1.6, 0.0, 1.0))
 	if p > 0.65:
-		col = col.lerp(Color(0.95, 0.25, 0.18), (p - 0.65) / 0.35)
-	_power_bar.add_theme_stylebox_override("fill", _make_panel_style(col, Color(0, 0, 0, 0), 6, 0))
+		col = col.lerp(COL_CRIMSON, (p - 0.65) / 0.35)
 
 	if _power_gauge_widget:
 		_power_gauge_widget.power_01 = p
 		_power_gauge_widget.power_mult = power_mult
 	if _power_gauge_pct_lbl:
 		_power_gauge_pct_lbl.text = "%d%%" % pct
-		_power_gauge_pct_lbl.add_theme_color_override("font_color", col.lightened(0.28) if p > 0.02 else Color(0.88, 0.92, 0.95))
+		_power_gauge_pct_lbl.add_theme_color_override("font_color", col.lightened(0.22) if p > 0.02 else COL_TEXT_PRI)
 	if _power_gauge_spd_lbl:
 		_power_gauge_spd_lbl.text = "%.1f м/с" % speed_mps
 	if _power_gauge_tier_lbl:
@@ -1779,11 +1905,35 @@ func update_power(power_01: float, power_mult: float = 1.0) -> void:
 			else:
 				tier_txt = "РАЗБОЙ!"
 		_power_gauge_tier_lbl.text = tier_txt
-		_power_gauge_tier_lbl.add_theme_color_override("font_color", col.lightened(0.25) if p > 0.02 else Color(0.65, 0.84, 0.74))
+		_power_gauge_tier_lbl.add_theme_color_override("font_color", col.lightened(0.22) if p > 0.02 else COL_EMERALD)
 	if _power_gauge_mult_lbl:
 		_power_gauge_mult_lbl.visible = power_mult > 1.02
 		if power_mult > 1.02:
 			_power_gauge_mult_lbl.text = "МОЩЬ ×%.2f" % power_mult
+
+func update_camera_label(cam_mode: int) -> void:
+	match cam_mode:
+		PoolConstants.CameraMode.WALK_3D:
+			_cam_btn.text = "Ходьба [C]"
+		PoolConstants.CameraMode.ORBIT_3D:
+			_cam_btn.text = "Орбита [C]"
+
+func update_chalk(chalk_01: float) -> void:
+	var pct: int = int(round(clampf(chalk_01, 0.0, 1.0) * 100.0))
+	if _chalk_bar:
+		_chalk_bar.value = float(pct)
+		var fill_col := COL_CYAN
+		if chalk_01 < 0.25:
+			fill_col = COL_CRIMSON
+		elif chalk_01 < 0.55:
+			fill_col = COL_GOLD
+		_chalk_bar.add_theme_stylebox_override("fill", _make_glass(fill_col, Color(0, 0, 0, 0), 3, 0, 0, 0, 0))
+	if _chalk_btn:
+		_chalk_btn.text = "МЕЛ %d%%  [X]" % pct
+		if chalk_01 < 0.25:
+			_style_button(_chalk_btn, Color(0.38, 0.11, 0.11, 0.94), COL_CRIMSON, 6, 8, 3)
+		else:
+			_style_button(_chalk_btn, Color(0.08, 0.18, 0.30, 0.90), COL_CYAN, 6, 8, 3)
 
 func update_upgrades_summary(p1_name: String, p2_name: String, p1_upg: Dictionary, p2_upg: Dictionary, local_idx: int, tiger_mode: bool, chaos_text: String = "") -> void:
 	if _upgrades_btn:
@@ -1799,22 +1949,24 @@ func update_upgrades_summary(p1_name: String, p2_name: String, p1_upg: Dictionar
 		_buff_panel.visible = tiger_mode
 		if tiger_mode:
 			if chaos_text != "":
-				_buff_lbl.text = "ХАОС ТИГРА: " + chaos_text
-				_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.25))
-				_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.04, 0.04, 0.94), Color(1.0, 0.35, 0.18, 0.95), 10, 2))
+				_buff_accent.color = COL_CRIMSON
+				_buff_lbl.text = "ХАОС: " + chaos_text
+				_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
+				_buff_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.20, 0.04, 0.04, 0.92), Color(COL_CRIMSON.r, COL_CRIMSON.g, COL_CRIMSON.b, 0.65), 8, 1, 0, 0, 10))
 			else:
 				var my_u: Dictionary = p1_upg if local_idx == 0 else p2_upg
 				var tot: int = 0
 				for k in my_u.keys():
 					tot += int(my_u[k])
+				_buff_accent.color = COL_TIGER
 				if tot == 0:
-					_buff_lbl.text = "КИТАЙСКИЙ ТИГР • Соберите Сферы Ци на столе или погладьте тигра [V]! • [U] улучшения"
-					_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.46))
+					_buff_lbl.text = "ТИГР • Сферы Ци на столе • [V] погладить тигра • [U] улучшения"
+					_buff_lbl.add_theme_color_override("font_color", COL_GOLD)
 				else:
 					var pm: float = 1.45 + float(int(my_u.get(PoolConstants.TigerBuff.DRAGON_FIRE, 0))) * 0.30 + float(int(my_u.get(PoolConstants.TigerBuff.CHAOS_MULTIPLIER, 0))) * 0.25
-					_buff_lbl.text = "ВАШИ УЛУЧШЕНИЯ: %d ур. (Сила ×%.2f) • Нажмите [U] для подробностей • [V] погладить тигра" % [tot, pm]
-					_buff_lbl.add_theme_color_override("font_color", Color(0.45, 1.0, 0.72))
-				_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
+					_buff_lbl.text = "УЛУЧШЕНИЯ: %d ур.  •  СИЛА ×%.2f  •  [U] подробнее  •  [V] погладить тигра" % [tot, pm]
+					_buff_lbl.add_theme_color_override("font_color", COL_EMERALD.lightened(0.25))
+				_buff_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.08, 0.05, 0.04, 0.86), Color(COL_TIGER.r, COL_TIGER.g, COL_TIGER.b, 0.45), 8, 1, 0, 0, 8))
 
 	if not _upgrades_p1_list or not _upgrades_p2_list:
 		return
@@ -1834,10 +1986,9 @@ func _fill_upgrade_list(container: VBoxContainer, upg: Dictionary) -> void:
 	var total_mult: float = 1.45 + float(dragon_lvl) * 0.30 + float(chaos_lvl) * 0.25
 
 	var summary := Label.new()
-	summary.text = "Сила: ×%.2f  •  Винт: ×%.2f  •  Магнит: ×%.2f" % [total_mult, 1.0 + float(spin_lvl) * 0.35, 1.0 + float(mag_lvl) * 0.45]
+	summary.text = "Сила ×%.2f  •  Винт ×%.2f  •  Магнит ×%.2f" % [total_mult, 1.15 + float(spin_lvl) * 0.35, 1.0 + float(mag_lvl) * 0.45]
 	summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	summary.add_theme_font_size_override("font_size", 11)
-	summary.add_theme_color_override("font_color", Color(0.82, 0.92, 0.95))
+	_style_label(summary, 11, COL_TEXT_SEC, false, true, false)
 	container.add_child(summary)
 
 	var any_upg: bool = false
@@ -1849,7 +2000,7 @@ func _fill_upgrade_list(container: VBoxContainer, upg: Dictionary) -> void:
 		var info := PoolConstants.get_tiger_buff_info(buff_id)
 		var col: Color = info["color"]
 		var row_p := PanelContainer.new()
-		row_p.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.11, 0.14, 0.95), col, 8, 1))
+		row_p.add_theme_stylebox_override("panel", _make_glass(Color(0.06, 0.09, 0.12, 0.94), Color(col.r, col.g, col.b, 0.55), 8, 1, 10, 6, 0))
 		container.add_child(row_p)
 
 		var rv := VBoxContainer.new()
@@ -1862,76 +2013,29 @@ func _fill_upgrade_list(container: VBoxContainer, upg: Dictionary) -> void:
 		var nl := Label.new()
 		nl.text = str(info["name"])
 		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		nl.add_theme_font_size_override("font_size", 13)
-		nl.add_theme_color_override("font_color", col.lightened(0.22))
+		_style_label(nl, 13, col.lightened(0.22), true, false, false)
 		rh.add_child(nl)
 
 		var ll := Label.new()
-		ll.text = "Ур. %d" % lvl
-		ll.add_theme_font_size_override("font_size", 13)
-		ll.add_theme_color_override("font_color", Color(1.0, 0.92, 0.45))
+		ll.text = "УР. %d" % lvl
+		_style_label(ll, 12, COL_GOLD, true, false, false)
 		rh.add_child(ll)
 
 		var dl := Label.new()
 		dl.text = str(info["desc"])
 		dl.autowrap_mode = TextServer.AUTOWRAP_WORD
-		dl.add_theme_font_size_override("font_size", 11)
-		dl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.88))
+		_style_label(dl, 11, COL_TEXT_SEC, false, false, false)
 		rv.add_child(dl)
 
 	if not any_upg:
 		var empty_l := Label.new()
-		empty_l.text = "Пока нет улучшений.\nСобирайте Сферы Ци на столе или гладьте Тигра [V]!"
+		empty_l.text = "Пока нет улучшений.\nСобирайте Сферы Ци или гладьте Тигра [V]!"
 		empty_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD
-		empty_l.custom_minimum_size = Vector2(0, 90)
+		empty_l.custom_minimum_size = Vector2(0, 96)
 		empty_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		empty_l.add_theme_font_size_override("font_size", 12)
-		empty_l.add_theme_color_override("font_color", Color(0.58, 0.68, 0.74))
+		_style_label(empty_l, 12, COL_TEXT_SEC, false, false, false)
 		container.add_child(empty_l)
-
-func update_camera_label(cam_mode: int) -> void:
-	match cam_mode:
-		PoolConstants.CameraMode.WALK_3D:
-			_cam_btn.text = "Режим: Ходьба 3D [C]"
-			_hint_lbl.text = "WASD: ходить | Shift: спринт | Пробел: прыжок | X: мел | E/ЛКМ: к удару | Esc: пауза"
-		PoolConstants.CameraMode.ORBIT_3D:
-			_cam_btn.text = "Режим: Орбита 3D [C]"
-			_hint_lbl.text = "ПКМ + мышь (или WASD): камера | ЛКМ назад / Пробел: удар | X: мел | Колёсико: зум | Esc: пауза"
-
-func update_chalk(chalk_01: float) -> void:
-	var pct: int = int(round(clampf(chalk_01, 0.0, 1.0) * 100.0))
-	if _chalk_bar:
-		_chalk_bar.value = float(pct)
-		var fill_col := Color(0.20, 0.66, 1.0)
-		if chalk_01 < 0.25:
-			fill_col = Color(0.96, 0.28, 0.22)
-		elif chalk_01 < 0.55:
-			fill_col = Color(0.96, 0.72, 0.22)
-		_chalk_bar.add_theme_stylebox_override("fill", _make_panel_style(fill_col, Color(0, 0, 0, 0), 4, 0))
-	if _chalk_btn:
-		_chalk_btn.text = "Мел: %d%% [X]" % pct
-		if chalk_01 < 0.25:
-			_style_button(_chalk_btn, Color(0.45, 0.14, 0.12, 0.96), Color(1.0, 0.45, 0.35))
-		else:
-			_style_button(_chalk_btn, Color(0.10, 0.24, 0.42, 0.94), Color(0.45, 0.82, 1.0))
-
-func update_tiger_buff(buff_id: int, visible_flag: bool) -> void:
-	if not _buff_panel or not _buff_lbl:
-		return
-	_buff_panel.visible = visible_flag
-	if not visible_flag:
-		return
-	if buff_id == PoolConstants.TigerBuff.NONE:
-		_buff_lbl.text = "КИТАЙСКИЙ БИЛЬЯРД С ТИГРОМ • Соберите Сферу Ци на столе или погладьте тигра [V]!"
-		_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.46))
-		_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
-	else:
-		var info := PoolConstants.get_tiger_buff_info(buff_id)
-		var col: Color = info["color"]
-		_buff_lbl.text = "УЛУЧШЕНИЕ: %s — %s" % [str(info["name"]).to_upper(), str(info["desc"])]
-		_buff_lbl.add_theme_color_override("font_color", col.lightened(0.2))
-		_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.08, 0.10, 0.94), col, 10, 2))
 
 func set_crosshair_visible(show_dot: bool) -> void:
 	if _crosshair:
@@ -1957,7 +2061,7 @@ func set_spin_value(val: Vector2) -> void:
 
 func update_felt_label(theme: int) -> void:
 	var cols := PoolConstants.get_felt_colors(theme)
-	_felt_btn.text = "Сукно: " + (cols["name"] as String).split(" ")[-1]
+	_felt_btn.text = (cols["name"] as String).split(" ")[-1].capitalize()
 
 func reset_spin_widget() -> void:
 	if _spin_widget:
@@ -1974,12 +2078,12 @@ func _on_spin_widget_changed(val: Vector2) -> void:
 	elif val.x < -0.12:
 		parts.append("Левый")
 	if parts.is_empty():
-		_spin_info_lbl.text = "Центр (клапштос)\nПКМ — сброс"
+		_spin_info_lbl.text = "Центр (клапштос)"
 	else:
-		_spin_info_lbl.text = " + ".join(parts) + "\nПКМ — сброс"
+		_spin_info_lbl.text = " + ".join(parts)
 	spin_changed.emit(val)
 
 func _on_mute_pressed() -> void:
 	_muted = not _muted
-	_mute_btn.text = "Звук: ВЫКЛ" if _muted else "Звук: ВКЛ"
+	_mute_btn.text = "Без звука" if _muted else "Звук"
 	mute_toggled.emit(_muted)
