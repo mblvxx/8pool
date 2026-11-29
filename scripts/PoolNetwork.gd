@@ -30,7 +30,7 @@ signal new_rack_requested_net()
 signal felt_theme_synced(felt_theme: int)
 signal remote_avatar_received(pos: Vector2, yaw: float, walking: bool, in_stance: bool, aim_dir: Vector2, power: float, english: Vector2, jump_y: float, sprinting: bool, blocking: bool)
 signal brawl_action_received(kind: String, origin: Vector3, dir: Vector3, extra_id: int)
-signal tiger_sync_received(tiger_state: Dictionary, orbs: Array, player_buffs: Array)
+signal tiger_sync_received(tiger_state: Dictionary, orbs: Array, player_upgrades: Array, chaos_state: Dictionary)
 signal pet_tiger_requested()
 signal chalk_effect_received()
 
@@ -420,9 +420,9 @@ func send_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id: in
 	if is_active and is_in_match and remote_peer_id > 0:
 		_rpc_brawl_action.rpc_id(remote_peer_id, kind, origin, dir, extra_id)
 
-func send_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+func send_tiger_sync(tiger_state: Dictionary, orbs: Array, player_upgrades: Array, chaos_state: Dictionary) -> void:
 	if is_active and is_host and is_in_match and remote_peer_id > 0:
-		_rpc_tiger_sync.rpc_id(remote_peer_id, tiger_state, orbs, player_buffs)
+		_rpc_tiger_sync.rpc_id(remote_peer_id, tiger_state, orbs, player_upgrades, chaos_state)
 
 func send_pet_tiger_request() -> void:
 	if is_active and not is_host and is_in_match:
@@ -515,10 +515,10 @@ func _rpc_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id: in
 	brawl_action_received.emit(kind, origin, dir, extra_id)
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _rpc_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+func _rpc_tiger_sync(tiger_state: Dictionary, orbs: Array, player_upgrades: Array, chaos_state: Dictionary) -> void:
 	if not is_active or is_host or multiplayer.get_remote_sender_id() != 1:
 		return
-	tiger_sync_received.emit(tiger_state, orbs, player_buffs)
+	tiger_sync_received.emit(tiger_state, orbs, player_upgrades, chaos_state)
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_pet_tiger() -> void:

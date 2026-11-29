@@ -39,10 +39,17 @@ var shot_rail_after_contact: bool = false
 var shot_break_rail_balls: Dictionary = {}
 var pending_audio_events: Array[Dictionary] = []
 
-# Chinese Tiger & upgrade modifiers (reset per shot by Main)
+# Chinese Tiger & chaos upgrade modifiers
 var pocket_magnet_scale: float = 1.0
 var frost_anti_scratch: bool = false
 var frost_saved_cue: bool = false
+var table_gravity: Vector2 = Vector2.ZERO      # Tilt gravity pulling balls across table!
+var vortex_strength: float = 0.0               # Center pile-up vortex pull (>0 = pull to center)
+var cushion_bounce_mult: float = 1.0           # Hyper-bounce pinball cushions (>1.0 = bouncy!)
+var explosive_level: int = 0                   # Tiger Shockwave explosion on first cue contact
+var explosive_triggered: bool = false
+var explosive_pos: Vector2 = Vector2.ZERO
+var _explosive_done: bool = false
 
 func _init() -> void:
 	cushion_segments = PoolConstants.get_cushion_segments()
@@ -65,23 +72,24 @@ func reset_shot_telemetry() -> void:
 	shot_break_rail_balls.clear()
 	pending_audio_events.clear()
 
-func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2, chalk_01: float = 1.0, dragon_fire: bool = false) -> bool:
+func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2, chalk_01: float = 1.0, power_mult: float = 1.0, spin_mult: float = 1.0) -> bool:
 	## direction: unit Vector2 in XZ plane
 	## power_01: normalized shot power in [0.0, 1.0]
 	## english_xy: tip contact offset in [-0.72, 0.72] where x>0 = right English, y>0 = topspin/follow
 	## chalk_01: cue tip chalk level in [0.0, 1.0]; low chalk + heavy spin can cause a miscue!
+	## power_mult / spin_mult: upgrade multipliers (1.0 in classic, up to 3.0+ in Chinese Tiger mode!)
 	## Returns true if a miscue occurred.
 	reset_shot_telemetry()
 	frost_saved_cue = false
+	explosive_triggered = false
+	_explosive_done = false
 	var cue := balls[0]
 	if cue.pocketed or cue.dropping:
 		return false
 
 	var base_dir := direction.normalized()
-	var curved_p: float = pow(clampf(power_01, 0.02, 1.0), 1.38)
-	var speed: float = lerpf(PoolConstants.MIN_SHOT_SPEED, PoolConstants.MAX_SHOT_SPEED, curved_p)
-	if dragon_fire:
-		speed *= 1.32
+	var curved_p: float = pow(clampf(power_01, 0.02, 1.0), 1.32)
+	var speed: float = lerpf(PoolConstants.MIN_SHOT_SPEED, PoolConstants.MAX_SHOT_SPEED, curved_p) * maxf(0.5, power_mult)
 
 	# Check realistic miscue (КИКС) when hitting with strong English on a dry unchalked tip!
 	var spin_mag: float = english_xy.length()
@@ -119,8 +127,8 @@ func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2, 
 	var roll_axis_z: float = -dir.x
 	var natural_omega: float = speed / r
 
-	# Chalk grip bonus: freshly chalked tip grips spin crisply; dry tip loses spin efficiency
-	var chalk_grip: float = lerpf(0.72, 1.08, clampf(chalk_01, 0.0, 1.0))
+	# Chalk grip bonus + Turbo Spin upgrade multiplier!
+	var chalk_grip: float = lerpf(0.72, 1.08, clampf(chalk_01, 0.0, 1.0)) * maxf(0.5, spin_mult)
 	var follow_omega: float = natural_omega * (english_xy.y * 2.55 * chalk_grip)
 	var side_omega: float = english_xy.x * natural_omega * 1.85 * chalk_grip
 
@@ -136,7 +144,7 @@ func apply_cue_strike(direction: Vector2, power_01: float, english_xy: Vector2, 
 
 	pending_audio_events.append({
 		"type": "cue",
-		"intensity": clampf(power_01, 0.14, 1.0),
+		"intensity": clampf(power_01 * minf(power_mult, 1.4), 0.14, 1.0),
 		"pos": cue.pos,
 	})
 	return false
@@ -173,6 +181,17 @@ func _substep(dt: float) -> void:
 			continue
 
 		b.pos += b.vel * dt
+
+		# Table Tilt gravity & Center Pile-Up Vortex (Chinese Tiger Chaos!)
+		if table_gravity.length_squared() > 0.0001:
+			b.vel += table_gravity * dt
+		if vortex_strength > 0.001:
+			var to_c: Vector2 = -b.pos
+			var dist_c: float = to_c.length()
+			if dist_c > 0.04:
+				var radial: Vector2 = to_c / dist_c
+				var tang := Vector2(-radial.y, radial.x)
+				b.vel += (radial * vortex_strength + tang * (vortex_strength * 0.42)) * dt
 
 		# Subtle 3D vertical micro-hop gravity & slate bounce
 		if b.height > 0.0 or b.vel_y > 0.0:
@@ -287,6 +306,24 @@ func _substep(dt: float) -> void:
 					elif b.id == 0 and shot_first_contact == -1:
 						shot_first_contact = a.id
 
+					# Tiger Shockwave Explosion on first cue-ball contact!
+					if explosive_level > 0 and not _explosive_done and (a.id == 0 or b.id == 0):
+						_explosive_done = true
+						explosive_triggered = true
+						explosive_pos = (a.pos + b.pos) * 0.5
+						var blast_r: float = 0.42 + float(explosive_level) * 0.14
+						var blast_force: float = 1.65 + float(explosive_level) * 0.85
+						for other in balls:
+							if other.pocketed or other.dropping or other.id == 0:
+								continue
+							var dv_b: Vector2 = other.pos - explosive_pos
+							var dd: float = dv_b.length()
+							if dd < blast_r and dd > 0.005:
+								var falloff: float = 1.0 - (dd / blast_r)
+								other.vel += (dv_b / dd) * blast_force * falloff
+								other.vel_y = maxf(other.vel_y, 0.45 * falloff)
+						pending_audio_events.append({"type": "ko", "intensity": 0.9, "pos": explosive_pos})
+
 					var rel_vel: Vector2 = a.vel - b.vel
 					var vel_along_n: float = rel_vel.dot(n)
 					if vel_along_n > 0.0:
@@ -365,12 +402,12 @@ func _substep(dt: float) -> void:
 					var t := Vector2(-n.y, n.x)
 					var vt: float = b.vel.dot(t)
 
-					# Real vulcanized rubber hysteresis: softer hits retain slightly more energy than compressed hard hits
-					var e_cush: float = clampf(0.845 - 0.022 * hit_speed, 0.72, 0.85)
+					# Real vulcanized rubber hysteresis + optional Hyper-Bounce Pinball Rails!
+					var e_cush: float = clampf(0.845 - 0.022 * hit_speed, 0.72, 0.85) * cushion_bounce_mult
 					# Cushion nose sits above ball center (h = 1.27R), so topspin slightly aids & backspin slightly checks rebound!
 					var roll_into_rail: float = (b.spin.z * n.x - b.spin.x * n.y) * r
 					var new_vn: float = hit_speed * e_cush + clampf(roll_into_rail * 0.035, -0.14, 0.14)
-					new_vn = maxf(new_vn, hit_speed * 0.55)
+					new_vn = clampf(maxf(new_vn, hit_speed * 0.55), 0.0, 14.5)
 
 					# Authentic Cushion Tangential Friction & Running/Check English!
 					# Contact slip on cushion wall: v_cush_t = vt + omega_y * R

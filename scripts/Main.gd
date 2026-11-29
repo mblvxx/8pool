@@ -49,8 +49,10 @@ var _camera_mode: int = PoolConstants.CameraMode.WALK_3D
 var _cue_chalk: float = 1.0
 var _chalk_dust_timer: float = 0.0
 
-# Chinese Tiger & Upgrades state
-var _player_buffs: Array[int] = [PoolConstants.TigerBuff.NONE, PoolConstants.TigerBuff.NONE]
+# Chinese Tiger & Permanent Upgrades + Chaos state
+var _player_upgrades: Array[Dictionary] = [{}, {}]
+var _chi_double_charges: Array[int] = [0, 0]
+var _frost_shield_charges: Array[int] = [0, 0]
 var _tiger_orbs: Array[Dictionary] = []
 var _next_orb_id: int = 1
 var _tiger_roar_timer: float = 14.0
@@ -60,6 +62,19 @@ var _shot_had_chi_double: bool = false
 var _shot_shooter_idx: int = 0
 var _cue_aura_mesh: MeshInstance3D
 var _cue_aura_mat: StandardMaterial3D
+
+# Tiger Chaos Events & Table Lift/Tilt state
+var _chaos_event_name: String = ""
+var _chaos_event_timer: float = 0.0
+var _chaos_next_timer: float = 10.5
+var _table_tilt_target: Vector2 = Vector2.ZERO
+var _table_tilt_cur: Vector2 = Vector2.ZERO
+var _table_lift_target: float = 0.0
+var _table_lift_cur: float = 0.0
+var _table_pinball_timer: float = 0.0
+var _table_vortex_timer: float = 0.0
+var _table_pop_timer: float = 0.0
+var _shockwaves: Array[Dictionary] = []
 
 # LAN sync state
 var _net_sim_sync_accum: float = 0.0
@@ -429,6 +444,7 @@ func _on_start_game(game_mode: int, difficulty: int, felt_theme: int) -> void:
 	_table.set_felt_theme(_felt_theme)
 	_hud.update_felt_label(_felt_theme)
 	_cursor_unlocked_manually = false
+	_player_upgrades = [{}, {}]
 	_rules.reset_match()
 	_start_rack(0)
 
@@ -454,9 +470,13 @@ func _on_return_to_menu() -> void:
 	_brawl_mode = false
 	_tiger_mode = false
 	_hud.set_lan_mode(false)
-	_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, false)
+	_hud.set_power_gauge_visible(false)
+	_hud.update_upgrades_summary(_get_p1_name(), _get_p2_name(), {}, {}, 0, false)
 	_tiger.visible = false
 	_clear_tiger_orbs()
+	_clear_shockwaves()
+	_reset_table_chaos_state()
+	_player_upgrades = [{}, {}]
 	_cue_aura_mesh.visible = false
 	_remote_in_stance = false
 	_remote_blocking = false
@@ -550,7 +570,7 @@ func _enter_turn_phase() -> void:
 	_charging_drag = false
 	_charging_space = false
 	_shot_power = 0.0
-	_hud.update_power(0.0)
+	_hud.update_power(0.0, _get_player_power_mult(_rules.current_player))
 	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
 
 	# Ensure cue ball is back on table if it was scratched
@@ -657,6 +677,7 @@ func _enter_aiming_phase(start_in_stance: bool) -> void:
 
 	_update_character_visibility()
 	_refresh_aim_status_and_pockets()
+	_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 	_update_mouse_capture()
 
 func _enter_shot_stance() -> void:
@@ -678,6 +699,7 @@ func _enter_shot_stance() -> void:
 		_point_aim_at_nearest_legal_ball()
 
 	_refresh_aim_status_and_pockets()
+	_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 	_update_mouse_capture()
 
 func _exit_shot_stance() -> void:
@@ -703,6 +725,7 @@ func _exit_shot_stance() -> void:
 		_walk_pitch = -0.36
 
 	_refresh_aim_status_and_pockets()
+	_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 	_update_mouse_capture()
 
 func _point_aim_at_nearest_legal_ball() -> void:
@@ -778,7 +801,13 @@ func _physics_process(delta: float) -> void:
 			_check_tiger_orb_pickups()
 			if _physics.frost_saved_cue:
 				_physics.frost_saved_cue = false
+				_spawn_shockwave(_physics.balls[0].pos, Color(0.55, 0.92, 1.0), 0.36)
 				_hud.show_toast("ЛЕДЯНОЙ ЩИТ СПАС БИТОК!", "Биток отскочил от лузы без фола!", false, 2.5)
+			if _physics.explosive_triggered:
+				_physics.explosive_triggered = false
+				_cam_shake = maxf(_cam_shake, 0.62)
+				_spawn_shockwave(_physics.explosive_pos, Color(1.0, 0.35, 0.25), 0.72)
+				_spawn_chalk_puff(Vector3(_physics.explosive_pos.x, 0.08, _physics.explosive_pos.y))
 		_drain_audio_events()
 		_sync_ball_visuals()
 		if _is_lan_host():
@@ -787,11 +816,29 @@ func _physics_process(delta: float) -> void:
 				_net_sim_sync_accum = 0.0
 				_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
 				_net_audio_batch = []
-		if not _physics.is_any_ball_moving():
+		if not _physics.is_any_ball_moving() and _table_tilt_cur.length() < 0.02 and _table_vortex_timer <= 0.0:
 			if _is_lan_host():
 				_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
 				_net_audio_batch = []
 			_on_shot_settled()
+	elif _tiger_mode and not _is_lan_client() and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+		# Chaos Table Tilt / Vortex / Pop moves balls live even outside regular shots!
+		var chaos_moving: bool = (
+			_physics.table_gravity.length_squared() > 0.001
+			or _physics.vortex_strength > 0.001
+			or _physics.is_any_ball_moving()
+		)
+		if chaos_moving and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL:
+			_physics.step(delta)
+			_check_tiger_orb_pickups()
+			_drain_audio_events()
+			_sync_ball_visuals()
+			if _is_lan_host():
+				_net_sim_sync_accum += delta
+				if _net_sim_sync_accum >= 0.033:
+					_net_sim_sync_accum = 0.0
+					_net.send_balls_snapshot(_physics.serialize_balls(), _net_audio_batch)
+					_net_audio_batch = []
 
 func _process(delta: float) -> void:
 	_update_mouse_capture()
@@ -828,13 +875,24 @@ func _process(delta: float) -> void:
 
 	_update_camera(delta)
 
-	# Update dust puffs (used by both Brawl AND Cue Chalking / Tiger Orbs!)
+	# Update dust puffs & 3D shockwaves
 	_update_dust_puffs(delta)
+	_update_shockwaves(delta)
+	_update_table_tilt_visuals(delta)
 
 	if _phase == PoolConstants.GamePhase.MENU:
+		_hud.set_power_gauge_visible(false)
 		_p1_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
 		_p2_model.set_idle_watching(Vector3(0.0, 0.0, 0.0))
 		return
+
+	# Show Pro Vertical Power Gauge whenever aiming, charging, or watching opponent aim!
+	var show_gauge: bool = (
+		(_phase == PoolConstants.GamePhase.AIMING and (_in_shot_stance or _camera_mode == PoolConstants.CameraMode.ORBIT_3D or _charging_drag or _charging_space))
+		or (_phase == PoolConstants.GamePhase.WAITING_OPPONENT and _remote_in_stance)
+		or (_phase == PoolConstants.GamePhase.AI_THINKING and _ai_stage == 3)
+	)
+	_hud.set_power_gauge_visible(show_gauge)
 
 	# First-person cue chalking view & blue powder puffs
 	if _fp_hands.is_chalking() and _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
@@ -888,7 +946,7 @@ func _process(delta: float) -> void:
 		if _remote_in_stance and not _rules.ball_in_hand:
 			_cue_stick.visible = true
 			_cue_stick.update_pose(_physics.balls[0].pos, _remote_aim_dir, _remote_shot_power, _remote_english_xy)
-			_hud.update_power(_remote_shot_power)
+			_hud.update_power(_remote_shot_power, _get_player_power_mult(_rules.current_player))
 		else:
 			_cue_stick.visible = false
 		return
@@ -909,7 +967,7 @@ func _process(delta: float) -> void:
 			elif _shot_power <= 0.05:
 				_shot_power = 0.05
 				_space_dir = 1.0
-			_hud.update_power(_shot_power)
+			_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 
 		# Hover pocket detection via center gaze when walking in 3D
 		if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance:
@@ -1102,7 +1160,7 @@ func _step_ai(delta: float) -> void:
 		# Realistic feathering practice stroke followed by smooth pullback
 		var anim_power: float = sin(frac * PI * 3.0) * 0.14 if frac < 0.45 else target_p * ease((frac - 0.45) / 0.55, -1.5)
 		_shot_power = maxf(0.0, anim_power)
-		_hud.update_power(_shot_power)
+		_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 		_p2_model.set_aiming_pose(_physics.balls[0].pos, _aim_dir, _shot_power)
 		_update_aiming_visuals()
 		if _ai_timer <= 0.0:
@@ -1118,10 +1176,17 @@ func _unhandled_input(event: InputEvent) -> void:
 				_hud.toggle_rules()
 				_update_mouse_capture()
 				return
+			if ke.keycode == KEY_U and _tiger_mode and not _hud.is_lan_lobby_open() and _phase != PoolConstants.GamePhase.MENU:
+				_refresh_upgrades_hud()
+				_hud.toggle_upgrades()
+				_update_mouse_capture()
+				return
 			if _hud.is_any_modal_open():
 				if ke.keycode == KEY_ESCAPE:
 					if _hud.is_rules_open():
 						_hud.toggle_rules()
+					elif _hud.is_upgrades_open():
+						_hud.toggle_upgrades()
 					elif _hud.is_lan_lobby_open():
 						_hud.show_lan_lobby(false)
 						_on_lan_lobby_closed()
@@ -1297,7 +1362,7 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 			# Pull mouse backward (downward) to draw the cue stick back; push forward to reduce power
 			_drag_pull_accum = clampf(_drag_pull_accum + mm.relative.y, 0.0, 240.0)
 			_shot_power = clampf(_drag_pull_accum / 220.0, 0.0, 1.0)
-			_hud.update_power(_shot_power)
+			_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 			return
 		var sens: float = 0.00075 if Input.is_key_pressed(KEY_SHIFT) else 0.0028
 		_aim_dir = _aim_dir.rotated(mm.relative.x * sens).normalized()
@@ -1385,7 +1450,7 @@ func _handle_orbit_3d_input(event: InputEvent) -> void:
 			else:
 				pull_px = mm.position.y - _drag_start_screen.y
 			_shot_power = clampf(pull_px / 220.0, 0.0, 1.0)
-			_hud.update_power(_shot_power)
+			_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 			return
 
 		var hit_table := _raycast_table_plane(mm.position)
@@ -1491,15 +1556,14 @@ func _execute_shot(dir: Vector2, power_01: float, english: Vector2, net_chalk_01
 		chalk_used = _cue_chalk
 		_consume_local_chalk(english)
 
-	# Apply active Chinese Tiger Buff for the shooter and consume it on strike!
-	var active_buff: int = _player_buffs[shooter] if _tiger_mode else PoolConstants.TigerBuff.NONE
-	var use_dragon_fire: bool = (active_buff == PoolConstants.TigerBuff.DRAGON_FIRE)
-	_physics.pocket_magnet_scale = 1.65 if (active_buff == PoolConstants.TigerBuff.POCKET_MAGNET) else 1.0
-	_physics.frost_anti_scratch = (active_buff == PoolConstants.TigerBuff.FROST_STOP)
-	_shot_had_chi_double = (active_buff == PoolConstants.TigerBuff.CHI_DOUBLE)
-	if active_buff != PoolConstants.TigerBuff.NONE:
-		_player_buffs[shooter] = PoolConstants.TigerBuff.NONE
-		_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], _tiger_mode)
+	# Apply permanent stackable Chinese Tiger upgrades for the shooter!
+	var power_mult: float = _get_player_power_mult(shooter)
+	var spin_mult: float = _get_player_spin_mult(shooter)
+	_physics.pocket_magnet_scale = _get_player_magnet_scale(shooter)
+	_physics.explosive_level = _get_upgrade_level(shooter, PoolConstants.TigerBuff.EXPLOSIVE_IMPACT) if _tiger_mode else 0
+	var use_frost: bool = _tiger_mode and _frost_shield_charges[shooter] > 0
+	_physics.frost_anti_scratch = use_frost
+	_shot_had_chi_double = _tiger_mode and _chi_double_charges[shooter] > 0
 
 	_rules.prepare_shot(_physics)
 	_cue_stick.trigger_strike_animation(power_01)
@@ -1513,13 +1577,12 @@ func _execute_shot(dir: Vector2, power_01: float, english: Vector2, net_chalk_01
 			shooter_m.trigger_strike()
 	_net_sim_sync_accum = 0.0
 	_net_audio_batch.clear()
-	var miscued: bool = _physics.apply_cue_strike(dir, power_01, english, chalk_used, use_dragon_fire)
+	var miscued: bool = _physics.apply_cue_strike(dir, power_01, english, chalk_used, power_mult, spin_mult)
 	if miscued:
 		_hud.show_toast("КИКС! НАКЛЕЙКА СОСКОЛЬЗНУЛА!", "Кий сухой — натрите его мелком клавишей [X]!", true, 2.8)
-	elif use_dragon_fire:
-		_cam_shake = 0.42
-		_sound.play_event("roar", 0.75)
-		_hud.show_toast("ОГОНЬ ДРАКОНА!", "Сокрушительный удар +35% к силе!", false, 2.2)
+	elif _tiger_mode and power_01 > 0.68 and power_mult > 1.55:
+		_cam_shake = maxf(_cam_shake, clampf((power_mult - 1.2) * 0.35, 0.25, 0.65))
+		_spawn_shockwave(_physics.balls[0].pos, Color(1.0, 0.55, 0.14), 0.42)
 	_drain_audio_events()
 	if _is_lan_host():
 		_net.send_shot_started(_rules.current_player, dir, power_01, english)
@@ -1531,22 +1594,34 @@ func _on_shot_settled() -> void:
 	_hud.reset_spin_widget()
 	_table.set_pocket_indicators(-1, false)
 	_physics.pocket_magnet_scale = 1.0
+	_physics.explosive_level = 0
+	if _tiger_mode and not _physics.frost_anti_scratch and _frost_shield_charges[_shot_shooter_idx] > 0:
+		# Frost shield was actually triggered and consumed during this shot!
+		if _physics.frost_saved_cue or _get_upgrade_level(_shot_shooter_idx, PoolConstants.TigerBuff.FROST_STOP) > 0:
+			pass
+	if _tiger_mode and _frost_shield_charges[_shot_shooter_idx] > 0 and not _physics.frost_anti_scratch:
+		_frost_shield_charges[_shot_shooter_idx] = maxi(0, _frost_shield_charges[_shot_shooter_idx] - 1)
 	_physics.frost_anti_scratch = false
 
 	var outcome := _rules.evaluate_shot(_physics, _get_p1_name(), _get_p2_name())
 	if _tiger_mode and _shot_had_chi_double and outcome["status"] == "switch" and not outcome["foul"]:
+		_chi_double_charges[_shot_shooter_idx] = maxi(0, _chi_double_charges[_shot_shooter_idx] - 1)
 		_rules.current_player = _shot_shooter_idx
 		outcome["status"] = "continue"
 		outcome["message"] = "ДВОЙНОЙ ХОД ЦИ!"
-		outcome["sub_message"] = "Сила Ци сохранила ход после промаха!"
+		outcome["sub_message"] = "Сила Ци сохранила ход после промаха! (Осталось зарядов: %d)" % _chi_double_charges[_shot_shooter_idx]
 	_shot_had_chi_double = false
 
-	if _tiger_mode and not _is_lan_client() and _tiger_orbs.size() < 2:
-		_spawn_tiger_orb()
+	if _tiger_mode and not _is_lan_client():
+		# Potting any ball in Tiger mode spawns a bonus Chi Orb for non-stop action!
+		if _physics.shot_pocketed.size() > 0 and _tiger_orbs.size() < 4:
+			_spawn_tiger_orb()
+		elif _tiger_orbs.size() < 2:
+			_spawn_tiger_orb()
 
 	_hud.update_scoreboard(_get_p1_name(), _get_p2_name(), _rules, _physics)
 	if _tiger_mode:
-		_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
+		_refresh_upgrades_hud()
 
 	var status: String = outcome["status"]
 	if _is_lan_host():
@@ -1637,8 +1712,8 @@ func _update_aiming_visuals() -> void:
 	if hit_id != -1:
 		is_legal = _rules.is_legal_first_target(_physics, _rules.current_player, hit_id)
 		hit_pos = _physics.balls[hit_id].pos
-	var has_jade_sight: bool = _tiger_mode and (_player_buffs[_rules.current_player] == PoolConstants.TigerBuff.JADE_SIGHT)
-	_aim_guide.update_guide(cue.pos, _aim_dir, preview, is_legal, hit_pos, has_jade_sight)
+	var jade_lvl: int = _get_upgrade_level(_rules.current_player, PoolConstants.TigerBuff.JADE_SIGHT) if _tiger_mode else 0
+	_aim_guide.update_guide(cue.pos, _aim_dir, preview, is_legal, hit_pos, jade_lvl)
 
 func _update_character_visibility() -> void:
 	if _phase == PoolConstants.GamePhase.MENU or _phase == PoolConstants.GamePhase.GAME_OVER or _camera_mode == PoolConstants.CameraMode.ORBIT_3D:
@@ -1658,6 +1733,7 @@ func _update_character_visibility() -> void:
 
 func _sync_ball_visuals() -> void:
 	var r: float = PoolConstants.BALL_RADIUS
+	var tbl_xform: Transform3D = _table.transform
 	for i in range(16):
 		var b := _physics.balls[i]
 		var mi := _ball_meshes[i]
@@ -1667,7 +1743,7 @@ func _sync_ball_visuals() -> void:
 			sh.visible = false
 			continue
 		mi.visible = true
-		mi.position = Vector3(b.pos.x, r + b.height, b.pos.y)
+		mi.position = tbl_xform * Vector3(b.pos.x, r + b.height, b.pos.y)
 		mi.quaternion = b.quat
 
 		if b.dropping:
@@ -1676,7 +1752,8 @@ func _sync_ball_visuals() -> void:
 			sh.visible = true
 			var hop_scale: float = 1.0 + clampf(b.height * 5.0, 0.0, 0.45)
 			sh.scale = Vector3(hop_scale, 1.0, hop_scale)
-			sh.position = Vector3(b.pos.x + 0.004, 0.0014, b.pos.y + 0.004)
+			sh.position = tbl_xform * Vector3(b.pos.x + 0.004, 0.0014, b.pos.y + 0.004)
+			sh.rotation = _table.rotation
 
 func _drain_audio_events() -> void:
 	for ev in _physics.pending_audio_events:
@@ -1736,6 +1813,7 @@ func _cycle_camera() -> void:
 	_update_character_visibility()
 	_hud.update_camera_label(_camera_mode)
 	_refresh_aim_status_and_pockets()
+	_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 	_update_mouse_capture()
 
 func _cycle_felt() -> void:
@@ -2488,6 +2566,7 @@ func _on_lan_connected(is_host_flag: bool, _h_name: String, _c_name: String, fel
 	_p2_model.reset_brawl_state()
 	_p1_model.network_controlled = not is_host_flag
 	_p2_model.network_controlled = is_host_flag
+	_player_upgrades = [{}, {}]
 
 	_rules.reset_match()
 	if is_host_flag:
@@ -2756,19 +2835,30 @@ func _on_net_brawl_action(kind: String, origin: Vector3, dir: Vector3, extra_id:
 			"hit_target": false,
 		})
 
-func _on_net_tiger_sync(tiger_state: Dictionary, orbs: Array, player_buffs: Array) -> void:
+func _on_net_tiger_sync(tiger_state: Dictionary, orbs: Array, player_upgrades: Array, chaos_state: Dictionary) -> void:
 	if not _is_lan_client() or not _tiger_mode:
 		return
 	_tiger.apply_network_state(tiger_state)
-	if player_buffs.size() >= 2:
-		var old_my: int = _player_buffs[1]
-		_player_buffs = [int(player_buffs[0]), int(player_buffs[1])]
-		if _player_buffs[1] != old_my and _player_buffs[1] != PoolConstants.TigerBuff.NONE:
-			var info := PoolConstants.get_tiger_buff_info(_player_buffs[1])
-			_sound.play_event("powerup", 0.88)
-			_hud.show_toast("УЛУЧШЕНИЕ: %s!" % str(info["name"]).to_upper(), str(info["desc"]), false, 2.8)
-		_hud.update_tiger_buff(_player_buffs[1], true)
+	if player_upgrades.size() >= 2:
+		var old_my: Dictionary = _player_upgrades[1].duplicate()
+		_player_upgrades = [_normalize_upgrade_dict(player_upgrades[0]), _normalize_upgrade_dict(player_upgrades[1])]
+		for k in _player_upgrades[1].keys():
+			var new_lvl: int = int(_player_upgrades[1][k])
+			var old_lvl: int = int(old_my.get(k, 0))
+			if new_lvl > old_lvl:
+				var info := PoolConstants.get_tiger_buff_info(int(k))
+				_sound.play_event("powerup", 0.90)
+				_hud.show_toast("УЛУЧШЕНИЕ УР.%d: %s!" % [new_lvl, str(info["name"]).to_upper()], str(info["desc"]), false, 2.8)
+	var new_chaos_name: String = str(chaos_state.get("name", ""))
+	if new_chaos_name != "" and new_chaos_name != _chaos_event_name:
+		_cam_shake = maxf(_cam_shake, 0.48)
+		_sound.play_event("roar", 0.85)
+		_hud.show_toast("ХАОС ТИГРА!", new_chaos_name, false, 3.0)
+	_chaos_event_name = new_chaos_name
+	_table_tilt_target = Vector2(float(chaos_state.get("tx", 0.0)), float(chaos_state.get("tz", 0.0)))
+	_table_lift_target = float(chaos_state.get("ly", 0.0))
 	_apply_network_tiger_orbs(orbs)
+	_refresh_upgrades_hud()
 
 func _on_net_pet_tiger_requested() -> void:
 	if not _is_lan_host() or not _tiger_mode:
@@ -2808,27 +2898,111 @@ func _consume_local_chalk(english: Vector2) -> void:
 		_hud.show_toast("МЕЛ ПОЧТИ СТЁРСЯ!", "Нажмите [X], чтобы натереть кий мелком перед ударом с винтом.", true, 2.4)
 
 # ==============================================================================
-# CHINESE BILLIARDS WITH TIGER & UPGRADES ("КИТАЙСКИЙ БИЛЬЯРД С ТИГРОМ")
+# CHINESE BILLIARDS WITH TIGER, PERMANENT UPGRADES & CHAOS ACTION!
 # ==============================================================================
+
+func _normalize_upgrade_dict(raw: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if raw is Dictionary:
+		for k in (raw as Dictionary).keys():
+			out[int(k)] = int((raw as Dictionary)[k])
+	return out
+
+func _get_upgrade_level(player_idx: int, buff_id: int) -> int:
+	if player_idx < 0 or player_idx >= _player_upgrades.size():
+		return 0
+	return int(_player_upgrades[player_idx].get(buff_id, 0))
+
+func _add_permanent_upgrade(player_idx: int, buff_id: int) -> int:
+	if player_idx < 0 or player_idx >= _player_upgrades.size():
+		return 0
+	var cur: int = int(_player_upgrades[player_idx].get(buff_id, 0)) + 1
+	_player_upgrades[player_idx][buff_id] = cur
+	if buff_id == PoolConstants.TigerBuff.CHI_DOUBLE:
+		_chi_double_charges[player_idx] += 1
+	elif buff_id == PoolConstants.TigerBuff.FROST_STOP:
+		_frost_shield_charges[player_idx] += 1
+	_refresh_upgrades_hud()
+	return cur
+
+func _get_player_power_mult(player_idx: int) -> float:
+	if not _tiger_mode:
+		return 1.0
+	var d_lvl: int = _get_upgrade_level(player_idx, PoolConstants.TigerBuff.DRAGON_FIRE)
+	var c_lvl: int = _get_upgrade_level(player_idx, PoolConstants.TigerBuff.CHAOS_MULTIPLIER)
+	return 1.45 + float(d_lvl) * 0.30 + float(c_lvl) * 0.25
+
+func _get_player_spin_mult(player_idx: int) -> float:
+	if not _tiger_mode:
+		return 1.0
+	return 1.15 + float(_get_upgrade_level(player_idx, PoolConstants.TigerBuff.TURBO_SPIN)) * 0.35
+
+func _get_player_magnet_scale(player_idx: int) -> float:
+	if not _tiger_mode:
+		return 1.0
+	var m_lvl: int = _get_upgrade_level(player_idx, PoolConstants.TigerBuff.POCKET_MAGNET)
+	return 1.0 + float(m_lvl) * 0.45
+
+func _refresh_upgrades_hud() -> void:
+	_hud.update_upgrades_summary(
+		_get_p1_name(),
+		_get_p2_name(),
+		_player_upgrades[0],
+		_player_upgrades[1],
+		_get_local_player_idx(),
+		_tiger_mode,
+		_chaos_event_name
+	)
+
+func _reset_table_chaos_state() -> void:
+	_chaos_event_name = ""
+	_chaos_event_timer = 0.0
+	_chaos_next_timer = 10.5
+	_table_tilt_target = Vector2.ZERO
+	_table_tilt_cur = Vector2.ZERO
+	_table_lift_target = 0.0
+	_table_lift_cur = 0.0
+	_table_pinball_timer = 0.0
+	_table_vortex_timer = 0.0
+	_table_pop_timer = 0.0
+	_physics.table_gravity = Vector2.ZERO
+	_physics.vortex_strength = 0.0
+	_physics.cushion_bounce_mult = 1.0
+	_physics.explosive_level = 0
+	if _table:
+		_table.position = Vector3.ZERO
+		_table.rotation = Vector3.ZERO
 
 func _setup_tiger_mode_for_rack() -> void:
 	_clear_tiger_orbs()
-	_player_buffs = [PoolConstants.TigerBuff.NONE, PoolConstants.TigerBuff.NONE]
+	_clear_shockwaves()
+	_reset_table_chaos_state()
 	_shot_had_chi_double = false
 	_physics.pocket_magnet_scale = 1.0
 	_physics.frost_anti_scratch = false
+	# Refresh per-rack charges from permanent upgrades!
+	_chi_double_charges = [
+		_get_upgrade_level(0, PoolConstants.TigerBuff.CHI_DOUBLE),
+		_get_upgrade_level(1, PoolConstants.TigerBuff.CHI_DOUBLE),
+	]
+	_frost_shield_charges = [
+		_get_upgrade_level(0, PoolConstants.TigerBuff.FROST_STOP),
+		_get_upgrade_level(1, PoolConstants.TigerBuff.FROST_STOP),
+	]
 	if not _tiger_mode:
 		_tiger.visible = false
 		_cue_aura_mesh.visible = false
-		_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, false)
+		_refresh_upgrades_hud()
 		return
 	_tiger.visible = true
 	_tiger.network_controlled = _is_lan_client()
 	_tiger.reset_to_start()
-	_tiger_roar_timer = 13.0
+	_tiger_roar_timer = 12.0
+	_chaos_next_timer = 9.5
 	_tiger_pet_cd = 0.0
-	_hud.update_tiger_buff(PoolConstants.TigerBuff.NONE, true)
+	_refresh_upgrades_hud()
 	if not _is_lan_client():
+		_spawn_tiger_orb()
 		_spawn_tiger_orb()
 		_spawn_tiger_orb()
 
@@ -2838,8 +3012,71 @@ func _clear_tiger_orbs() -> void:
 			(orb["node"] as Node).queue_free()
 	_tiger_orbs.clear()
 
+func _clear_shockwaves() -> void:
+	for sw in _shockwaves:
+		if is_instance_valid(sw["node"]):
+			(sw["node"] as Node).queue_free()
+	_shockwaves.clear()
+
+func _spawn_shockwave(pos_2d: Vector2, col: Color, max_radius: float = 0.55) -> void:
+	var mi := MeshInstance3D.new()
+	var tor := TorusMesh.new()
+	tor.inner_radius = 0.78
+	tor.outer_radius = 1.0
+	tor.rings = 32
+	tor.ring_segments = 8
+	mi.mesh = tor
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(col.r, col.g, col.b, 0.92)
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 2.4
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mi.material_override = mat
+	mi.position = _table.transform * Vector3(pos_2d.x, 0.018, pos_2d.y)
+	mi.rotation = _table.rotation
+	mi.scale = Vector3(0.05, 0.16, 0.05)
+	add_child(mi)
+	_shockwaves.append({
+		"node": mi,
+		"mat": mat,
+		"life": 0.52,
+		"max_life": 0.52,
+		"max_r": max_radius,
+	})
+
+func _update_shockwaves(delta: float) -> void:
+	for i in range(_shockwaves.size() - 1, -1, -1):
+		var sw := _shockwaves[i]
+		sw["life"] = float(sw["life"]) - delta
+		var n: MeshInstance3D = sw["node"]
+		var mat: StandardMaterial3D = sw["mat"]
+		if float(sw["life"]) <= 0.0 or not is_instance_valid(n):
+			if is_instance_valid(n):
+				n.queue_free()
+			_shockwaves.remove_at(i)
+			continue
+		var frac: float = 1.0 - float(sw["life"]) / float(sw["max_life"])
+		var r: float = lerpf(0.05, float(sw["max_r"]), ease(frac, -2.0))
+		n.scale = Vector3(r, 0.14, r)
+		mat.albedo_color.a = (1.0 - frac) * 0.90
+
+func _update_table_tilt_visuals(delta: float) -> void:
+	var speed: float = 5.5 if _table_tilt_target.length_squared() > 0.0001 or _table_lift_target > 0.001 else 8.5
+	var w: float = clampf(delta * speed, 0.0, 1.0)
+	var prev_tilt := _table_tilt_cur
+	var prev_lift := _table_lift_cur
+	_table_tilt_cur = _table_tilt_cur.lerp(_table_tilt_target, w)
+	_table_lift_cur = lerpf(_table_lift_cur, _table_lift_target, w)
+	if _table:
+		_table.position = Vector3(0.0, _table_lift_cur, 0.0)
+		_table.rotation = Vector3(_table_tilt_cur.x, 0.0, _table_tilt_cur.y)
+	if prev_tilt.distance_to(_table_tilt_cur) > 0.0002 or absf(prev_lift - _table_lift_cur) > 0.0002:
+		_sync_ball_visuals()
+
 func _spawn_tiger_orb() -> void:
-	if not _tiger_mode or _tiger_orbs.size() >= 3:
+	if not _tiger_mode or _tiger_orbs.size() >= 5:
 		return
 	var pos := Vector2.ZERO
 	var found: bool = false
@@ -2854,7 +3091,7 @@ func _spawn_tiger_orb() -> void:
 				ok = false
 				break
 		for o in _tiger_orbs:
-			if (o["pos"] as Vector2).distance_to(cand) < 0.35:
+			if (o["pos"] as Vector2).distance_to(cand) < 0.28:
 				ok = false
 				break
 		if ok:
@@ -2862,8 +3099,8 @@ func _spawn_tiger_orb() -> void:
 			found = true
 			break
 	if not found:
-		pos = Vector2(randf_range(-0.4, 0.4), randf_range(-0.25, 0.25))
-	var buff: int = randi_range(1, 5)
+		pos = Vector2(randf_range(-0.55, 0.55), randf_range(-0.28, 0.28))
+	var buff: int = randi_range(1, PoolConstants.TIGER_BUFF_COUNT)
 	var oid: int = _next_orb_id
 	_next_orb_id += 1
 	var node := _create_orb_visual(pos, buff)
@@ -2873,35 +3110,35 @@ func _create_orb_visual(pos: Vector2, buff: int) -> Node3D:
 	var info := PoolConstants.get_tiger_buff_info(buff)
 	var col: Color = info["color"]
 	var root_n := Node3D.new()
-	root_n.position = Vector3(pos.x, 0.065, pos.y)
+	root_n.position = _table.transform * Vector3(pos.x, 0.065, pos.y)
 	add_child(root_n)
 
 	var core := MeshInstance3D.new()
 	var sph := SphereMesh.new()
-	sph.radius = 0.026
-	sph.height = 0.052
+	sph.radius = 0.028
+	sph.height = 0.056
 	core.mesh = sph
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = col
 	mat.emission_enabled = true
 	mat.emission = col
-	mat.emission_energy_multiplier = 2.2
+	mat.emission_energy_multiplier = 2.5
 	mat.roughness = 0.15
 	core.material_override = mat
 	root_n.add_child(core)
 
 	var ring := MeshInstance3D.new()
 	var tor := TorusMesh.new()
-	tor.inner_radius = 0.036
-	tor.outer_radius = 0.045
+	tor.inner_radius = 0.038
+	tor.outer_radius = 0.048
 	tor.rings = 24
 	tor.ring_segments = 8
 	ring.mesh = tor
 	var rmat := StandardMaterial3D.new()
-	rmat.albedo_color = Color(1.0, 0.90, 0.40, 0.85)
+	rmat.albedo_color = Color(1.0, 0.90, 0.40, 0.88)
 	rmat.emission_enabled = true
 	rmat.emission = col
-	rmat.emission_energy_multiplier = 1.4
+	rmat.emission_energy_multiplier = 1.6
 	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ring.material_override = rmat
 	ring.rotation_degrees = Vector3(32.0, 0.0, 0.0)
@@ -2912,54 +3149,192 @@ func _create_orb_visual(pos: Vector2, buff: int) -> Node3D:
 func _update_tiger_mode(delta: float) -> void:
 	var t_now: float = Time.get_ticks_msec() * 0.001
 	var cue_p := _physics.balls[0].pos
-	_tiger.set_look_target(Vector3(cue_p.x, PoolConstants.BALL_RADIUS, cue_p.y))
+	_tiger.set_look_target(_table.transform * Vector3(cue_p.x, PoolConstants.BALL_RADIUS, cue_p.y))
 
-	# Float and spin glowing Chi Orbs on the felt!
+	# Float and spin glowing Chi Orbs anchored to the tilted table!
 	for i in range(_tiger_orbs.size()):
 		var orb := _tiger_orbs[i]
 		var n: Node3D = orb["node"]
 		if is_instance_valid(n):
 			var p: Vector2 = orb["pos"]
-			n.position = Vector3(p.x, 0.062 + sin(t_now * 3.4 + float(i) * 1.7) * 0.014, p.y)
-			n.rotation.y += delta * 2.4
+			n.position = _table.transform * Vector3(p.x, 0.064 + sin(t_now * 3.8 + float(i) * 1.7) * 0.015, p.y)
+			n.rotation.y += delta * 2.8
 
-	# Glowing aura ring around cue ball whenever current player has a Tiger Buff!
-	var cur_buff: int = _player_buffs[_rules.current_player]
-	if cur_buff != PoolConstants.TigerBuff.NONE and not _physics.balls[0].pocketed:
-		var binfo := PoolConstants.get_tiger_buff_info(cur_buff)
-		var bcol: Color = binfo["color"]
-		_cue_aura_mat.albedo_color = Color(bcol.r, bcol.g, bcol.b, 0.65 + sin(t_now * 6.0) * 0.25)
-		_cue_aura_mesh.position = Vector3(cue_p.x, 0.005, cue_p.y)
+	# Glowing aura ring around cue ball whenever current player has permanent upgrades!
+	var cur_mult: float = _get_player_power_mult(_rules.current_player)
+	if not _physics.balls[0].pocketed and cur_mult > 1.46:
+		var glow_col := Color(1.0, 0.48, 0.12) if cur_mult > 2.0 else Color(0.28, 0.96, 0.64)
+		_cue_aura_mat.albedo_color = Color(glow_col.r, glow_col.g, glow_col.b, 0.60 + sin(t_now * 6.5) * 0.28)
+		_cue_aura_mesh.position = _table.transform * Vector3(cue_p.x, 0.006, cue_p.y)
+		_cue_aura_mesh.rotation = _table.rotation
 		_cue_aura_mesh.visible = true
 	else:
 		_cue_aura_mesh.visible = false
 
-	# Authoritative Tiger Roar & LAN Sync on Host / Offline
+	# Authoritative Chaos Events & Tiger AI on Host / Offline
 	if not _is_lan_client():
-		_tiger_roar_timer -= delta
-		if _tiger_roar_timer <= 0.0:
-			_tiger_roar_timer = randf_range(15.0, 22.0)
-			_tiger.trigger_roar_swipe(Vector2.ZERO)
-			_sound.play_event("roar", 0.95)
-			_cam_shake = maxf(_cam_shake, 0.34)
-			if _tiger_orbs.size() < 2:
-				_spawn_tiger_orb()
-			if _phase == PoolConstants.GamePhase.SIMULATING:
-				# Chaotic Tiger paw vibration nudges moving balls near the tiger!
-				for b in _physics.balls:
-					if not b.pocketed and not b.dropping and b.pos.distance_to(_tiger.world_pos) < 2.2:
-						b.vel += (Vector2.ZERO - _tiger.world_pos).normalized() * 0.45
-				_hud.show_toast("РЫК ИМПЕРАТОРСКОГО ТИГРА!", "Тигр стукнул лапой по борту — шары дрогнули!", false, 2.6)
-			else:
-				_hud.show_toast("ИМПЕРАТОРСКИЙ ТИГР РЫЧИТ!", "На столе появилась Сфера Ци! Погладьте тигра [V]!", false, 2.6)
-			if _is_lan_host():
-				_net_audio_batch.append({"t": "roar", "i": 0.95})
+		# Active chaos event countdowns
+		if _chaos_event_timer > 0.0:
+			_chaos_event_timer -= delta
+			if _table_pop_timer > 0.0:
+				_table_pop_timer -= delta
+				if _table_pop_timer <= 0.0:
+					_table_lift_target = 0.0
+			if _table_vortex_timer > 0.0:
+				_table_vortex_timer -= delta
+				if _table_vortex_timer <= 0.0:
+					_physics.vortex_strength = 0.0
+					_table_lift_target = 0.0
+					# Burst pop at end of center pile-up vortex!
+					_spawn_shockwave(Vector2.ZERO, Color(1.0, 0.65, 0.18), 0.95)
+					_sound.play_event("ko", 0.85)
+					_cam_shake = maxf(_cam_shake, 0.42)
+					for b in _physics.balls:
+						if not b.pocketed and not b.dropping:
+							var out_d := b.pos.normalized() if b.pos.length() > 0.02 else Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)).normalized()
+							b.vel += out_d * randf_range(0.35, 0.85)
+			if _chaos_event_timer <= 0.0:
+				if _table_tilt_target.length_squared() > 0.0001:
+					_sound.play_event("bonk", 0.85)
+					_cam_shake = maxf(_cam_shake, 0.40)
+				_table_tilt_target = Vector2.ZERO
+				_table_lift_target = 0.0
+				_physics.table_gravity = Vector2.ZERO
+				_physics.vortex_strength = 0.0
+				if _table_pinball_timer <= 0.0:
+					_chaos_event_name = ""
+					_refresh_upgrades_hud()
+
+		if _table_pinball_timer > 0.0:
+			_table_pinball_timer -= delta
+			var chaos_lvl_max: int = maxi(_get_upgrade_level(0, PoolConstants.TigerBuff.CHAOS_MULTIPLIER), _get_upgrade_level(1, PoolConstants.TigerBuff.CHAOS_MULTIPLIER))
+			_physics.cushion_bounce_mult = 1.28 + float(chaos_lvl_max) * 0.05
+			if _table_pinball_timer <= 0.0:
+				_physics.cushion_bounce_mult = 1.0 + float(chaos_lvl_max) * 0.04
+				if _chaos_event_timer <= 0.0:
+					_chaos_event_name = ""
+					_refresh_upgrades_hud()
+		else:
+			var chaos_lvl_max: int = maxi(_get_upgrade_level(0, PoolConstants.TigerBuff.CHAOS_MULTIPLIER), _get_upgrade_level(1, PoolConstants.TigerBuff.CHAOS_MULTIPLIER))
+			_physics.cushion_bounce_mult = 1.0 + float(chaos_lvl_max) * 0.04
+
+		# Trigger WILD Chinese Tiger Chaos Events every ~10-15 seconds!
+		var can_chaos: bool = (
+			_phase != PoolConstants.GamePhase.PLACE_CUE_BALL
+			and _phase != PoolConstants.GamePhase.DECISION
+			and _phase != PoolConstants.GamePhase.GAME_OVER
+			and _chaos_event_timer <= 0.0
+		)
+		if can_chaos:
+			_chaos_next_timer -= delta
+			if _chaos_next_timer <= 0.0:
+				_trigger_tiger_chaos_event()
 
 		if _is_lan_host():
 			_net_tiger_sync_accum += delta
-			if _net_tiger_sync_accum >= 0.10:
+			if _net_tiger_sync_accum >= 0.08:
 				_net_tiger_sync_accum = 0.0
-				_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_buffs)
+				var chaos_payload := {
+					"name": _chaos_event_name,
+					"tx": _table_tilt_target.x,
+					"tz": _table_tilt_target.y,
+					"ly": _table_lift_target,
+				}
+				_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_upgrades, chaos_payload)
+
+func _trigger_tiger_chaos_event() -> void:
+	var chaos_lvl_max: int = maxi(_get_upgrade_level(0, PoolConstants.TigerBuff.CHAOS_MULTIPLIER), _get_upgrade_level(1, PoolConstants.TigerBuff.CHAOS_MULTIPLIER))
+	_chaos_next_timer = maxf(7.5, randf_range(11.0, 15.5) - float(chaos_lvl_max) * 0.8)
+
+	var event_roll: int = randi() % 6
+	match event_roll:
+		0:
+			# 1. TABLE LIFT & TILT! All balls roll into a chaotic pile on one side/corner!
+			var tilt_dir := Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0))
+			if tilt_dir.length() < 0.25:
+				tilt_dir = Vector2(1.0, 0.5)
+			tilt_dir = tilt_dir.normalized()
+			var max_ang: float = 0.175  # ~10 degrees visible 3D table tilt!
+			_table_tilt_target = Vector2(tilt_dir.y * max_ang, -tilt_dir.x * max_ang)
+			_table_lift_target = 0.18
+			_physics.table_gravity = Vector2(tilt_dir.x * 3.1, tilt_dir.y * 3.1)
+			_chaos_event_timer = 4.2
+			_chaos_event_name = "НАКЛОН СТОЛА! ШАРЫ СКАТЫВАЮТСЯ В КУЧУ!"
+			_tiger.trigger_roar_swipe(Vector2.ZERO)
+			_sound.play_event("roar", 1.0)
+			_cam_shake = 0.55
+			_spawn_shockwave(Vector2.ZERO, Color(1.0, 0.45, 0.12), 1.15)
+			_hud.show_toast("СТОЛ ПРИПОДНЯЛСЯ И НАКЛОНИЛСЯ!", "Все шары скатываются в одну кучу! Держитесь!", false, 3.6)
+		1:
+			# 2. DRAGON CENTER PILE-UP VORTEX! Swirls ALL balls into a giant center cluster!
+			_table_lift_target = 0.20
+			_table_vortex_timer = 3.2
+			_chaos_event_timer = 3.4
+			_physics.vortex_strength = 4.5
+			_chaos_event_name = "ВОРОНКА ДРАКОНА! ВСЕ ШАРЫ В КУЧУ!"
+			_tiger.trigger_roar_swipe(Vector2.ZERO)
+			_sound.play_event("roar", 0.95)
+			_sound.play_event("powerup", 0.85)
+			_cam_shake = 0.48
+			_spawn_shockwave(Vector2.ZERO, Color(1.0, 0.78, 0.16), 1.25)
+			_hud.show_toast("ВОРОНКА ДРАКОНА!", "Стол взлетел — все шары скручиваются в кучу в центре!", false, 3.4)
+		2:
+			# 3. TABLE BOUNCE POP! Table jumps up & launches every ball into the air!
+			_table_lift_target = 0.25
+			_table_pop_timer = 0.36
+			_chaos_event_timer = 2.0
+			_chaos_event_name = "ПОДБРОС СТОЛА! ШАРЫ В ВОЗДУХЕ!"
+			_tiger.trigger_roar_swipe(Vector2.ZERO)
+			_sound.play_event("ko", 0.95)
+			_cam_shake = 0.65
+			_spawn_shockwave(Vector2.ZERO, Color(1.0, 0.30, 0.42), 1.3)
+			for b in _physics.balls:
+				if not b.pocketed and not b.dropping:
+					b.vel_y = randf_range(1.65, 2.55)
+					b.vel += Vector2(randf_range(-0.65, 0.65), randf_range(-0.65, 0.65))
+			_hud.show_toast("БАТУТ-ПОДБРОС СТОЛА!", "Тигр подкинул стол — все 16 шаров подпрыгнули в воздух!", false, 3.0)
+		3:
+			# 4. HYPER-BOUNCE PINBALL CUSHIONS!
+			_table_pinball_timer = 14.0
+			_chaos_event_timer = 1.5
+			_chaos_event_name = "ОГНЕННЫЙ ПИНБОЛ! СУПЕР-ОТБРОС ОТ БОРТОВ ×1.35!"
+			_sound.play_event("powerup", 0.95)
+			_cam_shake = 0.35
+			_spawn_shockwave(Vector2.ZERO, Color(1.0, 0.25, 0.15), 1.2)
+			_hud.show_toast("ОГНЕННЫЕ БОРТА-БАТУТЫ!", "14 секунд безумного пинбола: шары ускоряются от каждого борта!", false, 3.4)
+		4:
+			# 5. TIGER POUNCE SLAM + BONUS ORBS!
+			_chaos_event_timer = 2.2
+			_chaos_event_name = "УДАР ЛАПОЙ ТИГРА! ШАРЫ В РАЗЛЁТ!"
+			_tiger.trigger_roar_swipe(Vector2.ZERO)
+			_sound.play_event("roar", 1.0)
+			_sound.play_event("bonk", 0.95)
+			_cam_shake = 0.58
+			var slam_pt := Vector2(clampf(_tiger.world_pos.x, -PoolConstants.HALF_L, PoolConstants.HALF_L), clampf(_tiger.world_pos.y, -PoolConstants.HALF_W, PoolConstants.HALF_W))
+			_spawn_shockwave(slam_pt, Color(1.0, 0.52, 0.10), 0.95)
+			for b in _physics.balls:
+				if not b.pocketed and not b.dropping:
+					var d_slam: float = b.pos.distance_to(slam_pt)
+					if d_slam < 1.4:
+						var push := (b.pos - slam_pt).normalized() if d_slam > 0.02 else Vector2.RIGHT
+						b.vel += push * (1.85 * (1.0 - d_slam / 1.4))
+						b.vel_y = maxf(b.vel_y, 0.65)
+			_spawn_tiger_orb()
+			_spawn_tiger_orb()
+			_hud.show_toast("ИМПЕРАТОРСКИЙ ТИГР ВМАЗАЛ ЛАПОЙ!", "Шары разлетелись, на столе появились Сферы Ци!", false, 3.2)
+		_:
+			# 6. ORB RAIN! Rain 3-4 permanent upgrade orbs onto the table!
+			_chaos_event_timer = 2.4
+			_chaos_event_name = "ЗВЕЗДОПАД СФЕР ЦИ! СОБИРАЙТЕ УЛУЧШЕНИЯ!"
+			_sound.play_event("powerup", 1.0)
+			for _k in range(3):
+				_spawn_tiger_orb()
+			_spawn_shockwave(Vector2.ZERO, Color(0.28, 0.96, 0.68), 1.1)
+			_hud.show_toast("МЕТЕОРИТНЫЙ ДОЖДЬ СФЕР ЦИ!", "На стол упали сферы постоянных улучшений! Пробейте по ним!", false, 3.2)
+
+	_refresh_upgrades_hud()
+	if _is_lan_host():
+		_net_audio_batch.append({"t": "roar", "i": 0.95})
 
 func _check_tiger_orb_pickups() -> void:
 	for i in range(_tiger_orbs.size() - 1, -1, -1):
@@ -2969,21 +3344,21 @@ func _check_tiger_orb_pickups() -> void:
 		for b in _physics.balls:
 			if b.pocketed or b.dropping:
 				continue
-			if b.vel.length_squared() > 0.01 and b.pos.distance_to(opos) < 0.072:
+			if b.vel.length_squared() > 0.01 and b.pos.distance_to(opos) < 0.082:
 				hit_any = true
 				break
 		if hit_any:
 			var buff: int = int(orb["buff"])
 			var shooter: int = _rules.current_player
-			_player_buffs[shooter] = buff
+			var new_lvl: int = _add_permanent_upgrade(shooter, buff)
 			var info := PoolConstants.get_tiger_buff_info(buff)
-			_sound.play_event("powerup", 0.92)
+			_sound.play_event("powerup", 0.95)
 			if _is_lan_host():
-				_net_audio_batch.append({"t": "powerup", "i": 0.92})
-			_spawn_chalk_puff(Vector3(opos.x, 0.06, opos.y))
+				_net_audio_batch.append({"t": "powerup", "i": 0.95})
+			_spawn_shockwave(opos, info["color"], 0.42)
+			_spawn_chalk_puff(_table.transform * Vector3(opos.x, 0.06, opos.y))
 			var sname := _get_p1_name() if shooter == 0 else _get_p2_name()
-			_hud.show_toast("СФЕРА ЦИ: %s (%s)!" % [str(info["name"]).to_upper(), sname], str(info["desc"]), false, 3.0)
-			_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
+			_hud.show_toast("ПОСТОЯННОЕ УЛУЧШЕНИЕ УР.%d: %s (%s)!" % [new_lvl, str(info["name"]).to_upper(), sname], str(info["desc"]) + " [U — список]", false, 3.2)
 			if is_instance_valid(orb["node"]):
 				(orb["node"] as Node).queue_free()
 			_tiger_orbs.remove_at(i)
@@ -3003,18 +3378,23 @@ func _try_pet_tiger() -> void:
 	_grant_tiger_pet_blessing(_get_local_player_idx())
 
 func _grant_tiger_pet_blessing(player_idx: int) -> void:
-	var buff: int = randi_range(1, 5)
-	_player_buffs[player_idx] = buff
+	var buff: int = randi_range(1, PoolConstants.TIGER_BUFF_COUNT)
+	var new_lvl: int = _add_permanent_upgrade(player_idx, buff)
 	_tiger.trigger_purr(_walk_pos if player_idx == _get_local_player_idx() else _get_opponent_model().world_pos)
-	_sound.play_event("purr", 0.92)
-	_sound.play_event("powerup", 0.78)
+	_sound.play_event("purr", 0.95)
+	_sound.play_event("powerup", 0.82)
 	_spawn_chalk_puff(Vector3(_tiger.world_pos.x, 0.25, _tiger.world_pos.y))
 	var info := PoolConstants.get_tiger_buff_info(buff)
 	var pname := _get_p1_name() if player_idx == 0 else _get_p2_name()
-	_hud.show_toast("ТИГР МУРЧИТ! БЛАГОСЛОВЕНИЕ ДЛЯ %s" % pname, "%s: %s" % [str(info["name"]), str(info["desc"])], false, 3.2)
-	_hud.update_tiger_buff(_player_buffs[_get_local_player_idx()], true)
+	_hud.show_toast("ТИГР МУРЧИТ! +%s (УР.%d) ДЛЯ %s!" % [str(info["name"]).to_upper(), new_lvl, pname], str(info["desc"]) + " [U — все улучшения]", false, 3.4)
 	if _is_lan_host():
-		_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_buffs)
+		var chaos_payload := {
+			"name": _chaos_event_name,
+			"tx": _table_tilt_target.x,
+			"tz": _table_tilt_target.y,
+			"ly": _table_lift_target,
+		}
+		_net.send_tiger_sync(_tiger.serialize_state(), _serialize_tiger_orbs(), _player_upgrades, chaos_payload)
 
 func _serialize_tiger_orbs() -> Array:
 	var out: Array = []

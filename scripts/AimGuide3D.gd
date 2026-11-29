@@ -63,7 +63,9 @@ func _create_beam(mat: StandardMaterial3D, width: float) -> MeshInstance3D:
 	add_child(mi)
 	return mi
 
-func update_guide(cue_pos: Vector2, _aim_dir: Vector2, preview: Dictionary, is_legal_target: bool, hit_ball_pos: Vector2, jade_sight: bool = false) -> void:
+func update_guide(cue_pos: Vector2, _aim_dir: Vector2, preview: Dictionary, is_legal_target: bool, hit_ball_pos: Vector2, jade_level: int = 0) -> void:
+	var jade_sight: bool = jade_level > 0
+	var jade_mult: float = 1.0 + float(mini(jade_level, 4)) * 0.55
 	visible = true
 	var y: float = PoolConstants.BALL_RADIUS * 0.55
 	var ghost_pos: Vector2 = preview["ghost_pos"]
@@ -99,10 +101,11 @@ func update_guide(cue_pos: Vector2, _aim_dir: Vector2, preview: Dictionary, is_l
 	_ghost_ring.position = Vector3(ghost_pos.x, 0.003, ghost_pos.y)
 	_ghost_dot.position = Vector3(ghost_pos.x, 0.003, ghost_pos.y)
 
-	# 3. Target ball trajectory line (2.2x longer with Jade Sight!)
+	# 3. Target ball trajectory line (scales with Jade Sight level!)
 	if hit_type == "ball" and hit_ball_id != -1:
 		var t_dir: Vector2 = preview["target_dir"]
-		var t_len: float = (1.35 if jade_sight else 0.58) if preview["predicted_pocket"] != -1 else (0.95 if jade_sight else 0.34)
+		var base_len: float = 0.58 if preview["predicted_pocket"] != -1 else 0.34
+		var t_len: float = base_len * (1.45 * jade_mult if jade_sight else 1.0)
 		_target_line.visible = true
 		_place_beam(_target_line, hit_ball_pos, hit_ball_pos + t_dir * t_len, y)
 	else:
@@ -112,13 +115,14 @@ func update_guide(cue_pos: Vector2, _aim_dir: Vector2, preview: Dictionary, is_l
 	var spin_end: Vector2 = preview.get("cue_spin_curve_end", Vector2.ZERO)
 	if hit_type == "ball" and spin_end != Vector2.ZERO:
 		_deflect_line.visible = true
-		var s_end: Vector2 = ghost_pos + (spin_end - ghost_pos) * (1.8 if jade_sight else 1.0)
+		var s_end: Vector2 = ghost_pos + (spin_end - ghost_pos) * (jade_mult if jade_sight else 1.0)
 		_place_beam(_deflect_line, ghost_pos, s_end, y)
 	else:
 		var d_dir: Vector2 = preview["cue_deflect_dir"]
 		if d_dir.length_squared() > 0.01:
 			_deflect_line.visible = true
-			var d_len: float = (0.58 if jade_sight else 0.24) if hit_type == "ball" else (0.88 if jade_sight else 0.34)
+			var d_base: float = 0.24 if hit_type == "ball" else 0.34
+			var d_len: float = d_base * (1.35 * jade_mult if jade_sight else 1.0)
 			_place_beam(_deflect_line, ghost_pos, ghost_pos + d_dir * d_len, y)
 		else:
 			_deflect_line.visible = false

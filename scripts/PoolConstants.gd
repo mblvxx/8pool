@@ -88,7 +88,12 @@ enum TigerBuff {
 	POCKET_MAGNET = 3,
 	CHI_DOUBLE = 4,
 	FROST_STOP = 5,
+	EXPLOSIVE_IMPACT = 6,
+	TURBO_SPIN = 7,
+	CHAOS_MULTIPLIER = 8,
 }
+
+const TIGER_BUFF_COUNT: int = 8
 
 const LAN_DEFAULT_PORT: int = 45454
 const LAN_DISCOVERY_PORT: int = 45455
@@ -102,15 +107,21 @@ static func get_lan_submode_name_ru(submode: int) -> String:
 static func get_tiger_buff_info(buff: int) -> Dictionary:
 	match buff:
 		TigerBuff.DRAGON_FIRE:
-			return {"name": "Огонь Дракона", "desc": "+35% к силе и мощный разлёт шаров!", "color": Color(1.0, 0.42, 0.12)}
+			return {"name": "Огонь Дракона", "desc": "+30% к силе удара за уровень (стакается!)", "color": Color(1.0, 0.42, 0.12)}
 		TigerBuff.JADE_SIGHT:
-			return {"name": "Нефритовый прицел", "desc": "Усиленная линия прицеливания и точность!", "color": Color(0.22, 0.96, 0.62)}
+			return {"name": "Нефритовый прицел", "desc": "Удлинённая лазерная линия прицела за уровень!", "color": Color(0.22, 0.96, 0.62)}
 		TigerBuff.POCKET_MAGNET:
-			return {"name": "Магнит луз", "desc": "Лузы притягивают шары в 1.5 раза сильнее!", "color": Color(0.98, 0.78, 0.18)}
+			return {"name": "Магнит луз", "desc": "+45% к магнитному притяжению луз за уровень!", "color": Color(0.98, 0.78, 0.18)}
 		TigerBuff.CHI_DOUBLE:
-			return {"name": "Двойной ход Ци", "desc": "Промах без фола не отдаёт ход сопернику!", "color": Color(0.42, 0.80, 1.0)}
+			return {"name": "Двойной ход Ци", "desc": "+1 заряд сохранения хода при промахе без фола!", "color": Color(0.42, 0.80, 1.0)}
 		TigerBuff.FROST_STOP:
-			return {"name": "Ледяной щит битка", "desc": "Биток отскочит от лузы вместо фола!", "color": Color(0.65, 0.92, 1.0)}
+			return {"name": "Ледяной щит битка", "desc": "+1 заряд спасения битка от падения в лузу!", "color": Color(0.65, 0.92, 1.0)}
+		TigerBuff.EXPLOSIVE_IMPACT:
+			return {"name": "Ударная волна Тигра", "desc": "Взрывная волна при ударе разбрасывает соседние шары!", "color": Color(1.0, 0.25, 0.48)}
+		TigerBuff.TURBO_SPIN:
+			return {"name": "Бешеный винт Ци", "desc": "+35% к накату, оттяжке и боковому винту за уровень!", "color": Color(0.76, 0.46, 1.0)}
+		TigerBuff.CHAOS_MULTIPLIER:
+			return {"name": "Множитель Безумия", "desc": "+25% к скорости ударов и упругости всех отскоков!", "color": Color(1.0, 0.88, 0.18)}
 		_:
 			return {"name": "Нет", "desc": "", "color": Color(0.75, 0.82, 0.86)}
 

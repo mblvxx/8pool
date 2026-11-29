@@ -46,12 +46,19 @@ var _toast_timer: float = 0.0
 
 var _power_bar: ProgressBar
 var _power_val_lbl: Label
+var _power_gauge_panel: PanelContainer
+var _power_gauge_widget: PowerGaugeWidget
+var _power_gauge_pct_lbl: Label
+var _power_gauge_spd_lbl: Label
+var _power_gauge_tier_lbl: Label
+var _power_gauge_mult_lbl: Label
 var _spin_widget: SpinWidget
 var _spin_info_lbl: Label
 var _chalk_bar: ProgressBar
 var _chalk_btn: Button
 var _buff_panel: PanelContainer
 var _buff_lbl: Label
+var _upgrades_btn: Button
 var _cam_btn: Button
 var _felt_btn: Button
 var _mute_btn: Button
@@ -68,6 +75,12 @@ var _pause_overlay: ColorRect
 var _pause_menu_btn: Button
 var _pause_sub_lbl: Label
 var _rules_overlay: ColorRect
+var _upgrades_overlay: ColorRect
+var _upgrades_p1_title: Label
+var _upgrades_p2_title: Label
+var _upgrades_p1_list: VBoxContainer
+var _upgrades_p2_list: VBoxContainer
+var _upgrades_chaos_lbl: Label
 var _decision_overlay: ColorRect
 var _decision_title: Label
 var _decision_desc: Label
@@ -118,6 +131,7 @@ func _ready() -> void:
 	_build_lan_lobby_modal()
 	_build_pause_modal()
 	_build_rules_modal()
+	_build_upgrades_modal()
 	_build_decision_modal()
 	_build_gameover_modal()
 	show_menu(true)
@@ -475,7 +489,68 @@ func _build_hud() -> void:
 	_action_prompt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_action_prompt_panel.add_child(_action_prompt_lbl)
 
-	# Action Buttons Panel (Camera, Felt, Sound, Rules, Menu)
+	# --- RIGHT-SIDE PRO VERTICAL POWER GAUGE (Clear shot strength + m/s + multiplier!) ---
+	_power_gauge_panel = PanelContainer.new()
+	_power_gauge_panel.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_power_gauge_panel.offset_left = -122
+	_power_gauge_panel.offset_right = -16
+	_power_gauge_panel.offset_top = -195
+	_power_gauge_panel.offset_bottom = 175
+	_power_gauge_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.11, 0.90), Color(0.95, 0.80, 0.30, 0.55), 14, 2))
+	_power_gauge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_power_gauge_panel.visible = false
+	_hud_root.add_child(_power_gauge_panel)
+
+	var pg_v := VBoxContainer.new()
+	pg_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	pg_v.add_theme_constant_override("separation", 4)
+	pg_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_power_gauge_panel.add_child(pg_v)
+
+	var pg_hdr := Label.new()
+	pg_hdr.text = "СИЛА"
+	pg_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pg_hdr.add_theme_font_size_override("font_size", 12)
+	pg_hdr.add_theme_color_override("font_color", Color(0.96, 0.84, 0.42))
+	pg_v.add_child(pg_hdr)
+
+	_power_gauge_pct_lbl = Label.new()
+	_power_gauge_pct_lbl.text = "0%"
+	_power_gauge_pct_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_power_gauge_pct_lbl.add_theme_font_size_override("font_size", 22)
+	_power_gauge_pct_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
+	pg_v.add_child(_power_gauge_pct_lbl)
+
+	var pg_center := CenterContainer.new()
+	pg_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pg_v.add_child(pg_center)
+
+	_power_gauge_widget = PowerGaugeWidget.new()
+	pg_center.add_child(_power_gauge_widget)
+
+	_power_gauge_spd_lbl = Label.new()
+	_power_gauge_spd_lbl.text = "0.0 м/с"
+	_power_gauge_spd_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_power_gauge_spd_lbl.add_theme_font_size_override("font_size", 12)
+	_power_gauge_spd_lbl.add_theme_color_override("font_color", Color(0.80, 0.90, 0.96))
+	pg_v.add_child(_power_gauge_spd_lbl)
+
+	_power_gauge_tier_lbl = Label.new()
+	_power_gauge_tier_lbl.text = "ГОТОВ"
+	_power_gauge_tier_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_power_gauge_tier_lbl.add_theme_font_size_override("font_size", 11)
+	_power_gauge_tier_lbl.add_theme_color_override("font_color", Color(0.65, 0.88, 0.72))
+	pg_v.add_child(_power_gauge_tier_lbl)
+
+	_power_gauge_mult_lbl = Label.new()
+	_power_gauge_mult_lbl.text = ""
+	_power_gauge_mult_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_power_gauge_mult_lbl.add_theme_font_size_override("font_size", 12)
+	_power_gauge_mult_lbl.add_theme_color_override("font_color", Color(1.0, 0.65, 0.22))
+	_power_gauge_mult_lbl.visible = false
+	pg_v.add_child(_power_gauge_mult_lbl)
+
+	# Action Buttons Panel (Upgrades, Camera, Felt, Sound, Rules, Menu)
 	var act_panel := PanelContainer.new()
 	act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.11, 0.88), Color(1, 1, 1, 0.15), 10, 1))
 	bot_hbox.add_child(act_panel)
@@ -483,6 +558,13 @@ func _build_hud() -> void:
 	var act_h := HBoxContainer.new()
 	act_h.add_theme_constant_override("separation", 8)
 	act_panel.add_child(act_h)
+
+	_upgrades_btn = Button.new()
+	_upgrades_btn.text = "Улучшения [U]"
+	_style_button(_upgrades_btn, Color(0.36, 0.18, 0.06, 0.96), Color(1.0, 0.82, 0.25))
+	_upgrades_btn.pressed.connect(func(): toggle_upgrades())
+	_upgrades_btn.visible = false
+	act_h.add_child(_upgrades_btn)
 
 	_cam_btn = Button.new()
 	_cam_btn.text = "Режим: Ходьба 3D [C]"
@@ -1196,6 +1278,109 @@ func _build_rules_modal() -> void:
 	close_btn.pressed.connect(func(): _rules_overlay.visible = false)
 	v.add_child(close_btn)
 
+func _build_upgrades_modal() -> void:
+	_upgrades_overlay = ColorRect.new()
+	_upgrades_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_upgrades_overlay.color = Color(0.02, 0.04, 0.06, 0.82)
+	_upgrades_overlay.visible = false
+	add_child(_upgrades_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_upgrades_overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(720, 480)
+	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.08, 0.11, 0.98), Color(1.0, 0.78, 0.24, 0.92), 16, 2))
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	card.add_child(v)
+
+	var title := Label.new()
+	title.text = "ПОСТОЯННЫЕ УЛУЧШЕНИЯ ИГРОКОВ"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+	v.add_child(title)
+
+	_upgrades_chaos_lbl = Label.new()
+	_upgrades_chaos_lbl.text = "Все улучшения складываются и остаются навсегда на всю игру! Собирайте Сферы Ци и гладьте Тигра [V]."
+	_upgrades_chaos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_upgrades_chaos_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_upgrades_chaos_lbl.add_theme_font_size_override("font_size", 12)
+	_upgrades_chaos_lbl.add_theme_color_override("font_color", Color(0.84, 0.90, 0.94))
+	v.add_child(_upgrades_chaos_lbl)
+
+	v.add_child(HSeparator.new())
+
+	var cols := HBoxContainer.new()
+	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cols.add_theme_constant_override("separation", 14)
+	v.add_child(cols)
+
+	# Player 1 column
+	var p1_card := PanelContainer.new()
+	p1_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p1_card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(1.0, 0.80, 0.28, 0.45), 10, 1))
+	cols.add_child(p1_card)
+
+	var p1_v := VBoxContainer.new()
+	p1_v.add_theme_constant_override("separation", 6)
+	p1_card.add_child(p1_v)
+
+	_upgrades_p1_title = Label.new()
+	_upgrades_p1_title.text = "ИГРОК 1"
+	_upgrades_p1_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_upgrades_p1_title.add_theme_font_size_override("font_size", 16)
+	_upgrades_p1_title.add_theme_color_override("font_color", Color(1.0, 0.92, 0.56))
+	p1_v.add_child(_upgrades_p1_title)
+
+	var p1_scroll := ScrollContainer.new()
+	p1_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	p1_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	p1_v.add_child(p1_scroll)
+
+	_upgrades_p1_list = VBoxContainer.new()
+	_upgrades_p1_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrades_p1_list.add_theme_constant_override("separation", 6)
+	p1_scroll.add_child(_upgrades_p1_list)
+
+	# Player 2 column
+	var p2_card := PanelContainer.new()
+	p2_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p2_card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.10, 0.95), Color(0.42, 0.80, 1.0, 0.45), 10, 1))
+	cols.add_child(p2_card)
+
+	var p2_v := VBoxContainer.new()
+	p2_v.add_theme_constant_override("separation", 6)
+	p2_card.add_child(p2_v)
+
+	_upgrades_p2_title = Label.new()
+	_upgrades_p2_title.text = "ИГРОК 2"
+	_upgrades_p2_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_upgrades_p2_title.add_theme_font_size_override("font_size", 16)
+	_upgrades_p2_title.add_theme_color_override("font_color", Color(0.65, 0.90, 1.0))
+	p2_v.add_child(_upgrades_p2_title)
+
+	var p2_scroll := ScrollContainer.new()
+	p2_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	p2_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	p2_v.add_child(p2_scroll)
+
+	_upgrades_p2_list = VBoxContainer.new()
+	_upgrades_p2_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrades_p2_list.add_theme_constant_override("separation", 6)
+	p2_scroll.add_child(_upgrades_p2_list)
+
+	var close_upg := Button.new()
+	close_upg.text = "Закрыть [U / Esc]"
+	close_upg.custom_minimum_size = Vector2(0, 40)
+	_style_button(close_upg, Color(0.11, 0.44, 0.25, 0.96), Color(1.0, 0.88, 0.40))
+	close_upg.pressed.connect(func(): _upgrades_overlay.visible = false)
+	v.add_child(close_upg)
+
 func _build_decision_modal() -> void:
 	_decision_overlay = ColorRect.new()
 	_decision_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1323,6 +1508,7 @@ func show_menu(visible_flag: bool) -> void:
 	_menu_overlay.visible = visible_flag
 	if visible_flag:
 		_pause_overlay.visible = false
+		_upgrades_overlay.visible = false
 		_decision_overlay.visible = false
 		_gameover_overlay.visible = false
 		_lan_overlay.visible = false
@@ -1343,6 +1529,7 @@ func hide_all_overlays_for_match() -> void:
 	_lan_overlay.visible = false
 	_pause_overlay.visible = false
 	_rules_overlay.visible = false
+	_upgrades_overlay.visible = false
 	_decision_overlay.visible = false
 	_gameover_overlay.visible = false
 	_hud_root.visible = true
@@ -1443,6 +1630,13 @@ func is_pause_open() -> bool:
 func is_rules_open() -> bool:
 	return _rules_overlay != null and _rules_overlay.visible
 
+func toggle_upgrades() -> void:
+	if _upgrades_overlay:
+		_upgrades_overlay.visible = not _upgrades_overlay.visible
+
+func is_upgrades_open() -> bool:
+	return _upgrades_overlay != null and _upgrades_overlay.visible
+
 func is_lan_lobby_open() -> bool:
 	return _lan_overlay != null and _lan_overlay.visible
 
@@ -1455,7 +1649,7 @@ func close_gameover_modal() -> void:
 		_gameover_overlay.visible = false
 
 func is_any_modal_open() -> bool:
-	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible
+	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible
 
 func toggle_rules() -> void:
 	_rules_overlay.visible = not _rules_overlay.visible
@@ -1539,15 +1733,162 @@ func update_status(main_txt: String, sub_txt: String) -> void:
 	_status_lbl.text = main_txt
 	_sub_status_lbl.text = sub_txt
 
-func update_power(power_01: float) -> void:
-	var pct: int = int(round(clampf(power_01, 0.0, 1.0) * 100.0))
+func set_power_gauge_visible(show_flag: bool) -> void:
+	if _power_gauge_panel:
+		_power_gauge_panel.visible = show_flag
+
+func update_power(power_01: float, power_mult: float = 1.0) -> void:
+	var p: float = clampf(power_01, 0.0, 1.0)
+	var pct: int = int(round(p * 100.0))
+	var speed_mps: float = 0.0
+	if p > 0.01:
+		var curved_p: float = pow(clampf(p, 0.02, 1.0), 1.32)
+		speed_mps = lerpf(PoolConstants.MIN_SHOT_SPEED, PoolConstants.MAX_SHOT_SPEED, curved_p) * maxf(0.5, power_mult)
+
 	_power_bar.value = float(pct)
-	_power_val_lbl.text = "%d%%" % pct
+	if power_mult > 1.02:
+		_power_val_lbl.text = "%d%%  (%.1f м/с • ×%.2f)" % [pct, speed_mps, power_mult]
+	else:
+		_power_val_lbl.text = "%d%%  (%.1f м/с)" % [pct, speed_mps]
+
 	# Shift fill bar color green -> gold -> crimson as power rises
-	var col := Color(0.22, 0.82, 0.42).lerp(Color(0.98, 0.78, 0.18), clampf(power_01 * 1.6, 0.0, 1.0))
-	if power_01 > 0.65:
-		col = col.lerp(Color(0.95, 0.25, 0.18), (power_01 - 0.65) / 0.35)
+	var col := Color(0.22, 0.82, 0.42).lerp(Color(0.98, 0.78, 0.18), clampf(p * 1.6, 0.0, 1.0))
+	if p > 0.65:
+		col = col.lerp(Color(0.95, 0.25, 0.18), (p - 0.65) / 0.35)
 	_power_bar.add_theme_stylebox_override("fill", _make_panel_style(col, Color(0, 0, 0, 0), 6, 0))
+
+	if _power_gauge_widget:
+		_power_gauge_widget.power_01 = p
+		_power_gauge_widget.power_mult = power_mult
+	if _power_gauge_pct_lbl:
+		_power_gauge_pct_lbl.text = "%d%%" % pct
+		_power_gauge_pct_lbl.add_theme_color_override("font_color", col.lightened(0.28) if p > 0.02 else Color(0.88, 0.92, 0.95))
+	if _power_gauge_spd_lbl:
+		_power_gauge_spd_lbl.text = "%.1f м/с" % speed_mps
+	if _power_gauge_tier_lbl:
+		var tier_txt: String = "ГОТОВ"
+		if p > 0.01:
+			if p < 0.25:
+				tier_txt = "МЯГКИЙ"
+			elif p < 0.52:
+				tier_txt = "СРЕДНИЙ"
+			elif p < 0.78:
+				tier_txt = "СИЛЬНЫЙ"
+			elif power_mult > 1.35:
+				tier_txt = "МЕГА-УДАР!"
+			else:
+				tier_txt = "РАЗБОЙ!"
+		_power_gauge_tier_lbl.text = tier_txt
+		_power_gauge_tier_lbl.add_theme_color_override("font_color", col.lightened(0.25) if p > 0.02 else Color(0.65, 0.84, 0.74))
+	if _power_gauge_mult_lbl:
+		_power_gauge_mult_lbl.visible = power_mult > 1.02
+		if power_mult > 1.02:
+			_power_gauge_mult_lbl.text = "МОЩЬ ×%.2f" % power_mult
+
+func update_upgrades_summary(p1_name: String, p2_name: String, p1_upg: Dictionary, p2_upg: Dictionary, local_idx: int, tiger_mode: bool, chaos_text: String = "") -> void:
+	if _upgrades_btn:
+		_upgrades_btn.visible = tiger_mode
+		if tiger_mode:
+			var my_upg: Dictionary = p1_upg if local_idx == 0 else p2_upg
+			var total_lvls: int = 0
+			for k in my_upg.keys():
+				total_lvls += int(my_upg[k])
+			_upgrades_btn.text = "Улучшения (%d) [U]" % total_lvls
+
+	if _buff_panel and _buff_lbl:
+		_buff_panel.visible = tiger_mode
+		if tiger_mode:
+			if chaos_text != "":
+				_buff_lbl.text = "ХАОС ТИГРА: " + chaos_text
+				_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.25))
+				_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.04, 0.04, 0.94), Color(1.0, 0.35, 0.18, 0.95), 10, 2))
+			else:
+				var my_u: Dictionary = p1_upg if local_idx == 0 else p2_upg
+				var tot: int = 0
+				for k in my_u.keys():
+					tot += int(my_u[k])
+				if tot == 0:
+					_buff_lbl.text = "КИТАЙСКИЙ ТИГР • Соберите Сферы Ци на столе или погладьте тигра [V]! • [U] улучшения"
+					_buff_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.46))
+				else:
+					var pm: float = 1.45 + float(int(my_u.get(PoolConstants.TigerBuff.DRAGON_FIRE, 0))) * 0.30 + float(int(my_u.get(PoolConstants.TigerBuff.CHAOS_MULTIPLIER, 0))) * 0.25
+					_buff_lbl.text = "ВАШИ УЛУЧШЕНИЯ: %d ур. (Сила ×%.2f) • Нажмите [U] для подробностей • [V] погладить тигра" % [tot, pm]
+					_buff_lbl.add_theme_color_override("font_color", Color(0.45, 1.0, 0.72))
+				_buff_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.14, 0.05, 0.04, 0.90), Color(1.0, 0.72, 0.22, 0.85), 10, 1))
+
+	if not _upgrades_p1_list or not _upgrades_p2_list:
+		return
+	_upgrades_p1_title.text = p1_name
+	_upgrades_p2_title.text = p2_name
+	_fill_upgrade_list(_upgrades_p1_list, p1_upg)
+	_fill_upgrade_list(_upgrades_p2_list, p2_upg)
+
+func _fill_upgrade_list(container: VBoxContainer, upg: Dictionary) -> void:
+	for ch in container.get_children():
+		ch.queue_free()
+
+	var dragon_lvl: int = int(upg.get(PoolConstants.TigerBuff.DRAGON_FIRE, 0))
+	var chaos_lvl: int = int(upg.get(PoolConstants.TigerBuff.CHAOS_MULTIPLIER, 0))
+	var spin_lvl: int = int(upg.get(PoolConstants.TigerBuff.TURBO_SPIN, 0))
+	var mag_lvl: int = int(upg.get(PoolConstants.TigerBuff.POCKET_MAGNET, 0))
+	var total_mult: float = 1.45 + float(dragon_lvl) * 0.30 + float(chaos_lvl) * 0.25
+
+	var summary := Label.new()
+	summary.text = "Сила: ×%.2f  •  Винт: ×%.2f  •  Магнит: ×%.2f" % [total_mult, 1.0 + float(spin_lvl) * 0.35, 1.0 + float(mag_lvl) * 0.45]
+	summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	summary.add_theme_font_size_override("font_size", 11)
+	summary.add_theme_color_override("font_color", Color(0.82, 0.92, 0.95))
+	container.add_child(summary)
+
+	var any_upg: bool = false
+	for buff_id in range(1, PoolConstants.TIGER_BUFF_COUNT + 1):
+		var lvl: int = int(upg.get(buff_id, 0))
+		if lvl <= 0:
+			continue
+		any_upg = true
+		var info := PoolConstants.get_tiger_buff_info(buff_id)
+		var col: Color = info["color"]
+		var row_p := PanelContainer.new()
+		row_p.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.11, 0.14, 0.95), col, 8, 1))
+		container.add_child(row_p)
+
+		var rv := VBoxContainer.new()
+		rv.add_theme_constant_override("separation", 2)
+		row_p.add_child(rv)
+
+		var rh := HBoxContainer.new()
+		rv.add_child(rh)
+
+		var nl := Label.new()
+		nl.text = str(info["name"])
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nl.add_theme_font_size_override("font_size", 13)
+		nl.add_theme_color_override("font_color", col.lightened(0.22))
+		rh.add_child(nl)
+
+		var ll := Label.new()
+		ll.text = "Ур. %d" % lvl
+		ll.add_theme_font_size_override("font_size", 13)
+		ll.add_theme_color_override("font_color", Color(1.0, 0.92, 0.45))
+		rh.add_child(ll)
+
+		var dl := Label.new()
+		dl.text = str(info["desc"])
+		dl.autowrap_mode = TextServer.AUTOWRAP_WORD
+		dl.add_theme_font_size_override("font_size", 11)
+		dl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.88))
+		rv.add_child(dl)
+
+	if not any_upg:
+		var empty_l := Label.new()
+		empty_l.text = "Пока нет улучшений.\nСобирайте Сферы Ци на столе или гладьте Тигра [V]!"
+		empty_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD
+		empty_l.custom_minimum_size = Vector2(0, 90)
+		empty_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		empty_l.add_theme_font_size_override("font_size", 12)
+		empty_l.add_theme_color_override("font_color", Color(0.58, 0.68, 0.74))
+		container.add_child(empty_l)
 
 func update_camera_label(cam_mode: int) -> void:
 	match cam_mode:
