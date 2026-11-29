@@ -21,6 +21,7 @@ signal chalk_requested()
 signal vape_requested()
 signal arcade_spin_triggered()
 signal fullscreen_toggle_requested()
+signal settings_changed()
 signal ui_sound_requested(event_type: String, intensity: float)
 signal phone_state_changed(is_open: bool)
 signal decision_chosen(choice: String)
@@ -113,6 +114,8 @@ var _buff_lbl: Label
 
 # Bottom-Right Dock & Prompt & Reticle
 var _upgrades_btn: Button
+var _vape_dock_btn: Button
+var _phone_dock_btn: Button
 var _cam_btn: Button
 var _felt_btn: Button
 var _mute_btn: Button
@@ -167,6 +170,27 @@ var _toilet_panel: PanelContainer
 var _toilet_bar: ProgressBar
 var _toilet_lbl: Label
 
+# AAA Tabbed Settings Modal (Video, Audio/Mouse, Keybinds)
+var _settings: GameSettings
+var _settings_overlay: ColorRect
+var _set_tab_btns: Array[Button] = []
+var _set_views: Array[Control] = []
+var _set_wmode_btns: Array[Button] = []
+var _set_res_btns: Array[Button] = []
+var _set_vsync_btns: Array[Button] = []
+var _set_fps_btns: Array[Button] = []
+var _set_msaa_btns: Array[Button] = []
+var _set_fov_slider: HSlider
+var _set_fov_val_lbl: Label
+var _set_vol_slider: HSlider
+var _set_vol_val_lbl: Label
+var _set_sens_slider: HSlider
+var _set_sens_val_lbl: Label
+var _set_inv_btns: Array[Button] = []
+var _set_bind_btns: Dictionary = {} # action_id -> Button
+var _rebinding_action: String = ""
+var _set_bind_hint_lbl: Label
+
 # LAN Lobby UI refs
 var _lan_name_edit: LineEdit
 var _lan_host_port_edit: LineEdit
@@ -204,6 +228,7 @@ func _ready() -> void:
 	_build_start_menu()
 	_build_lan_lobby_modal()
 	_build_pause_modal()
+	_build_settings_modal()
 	_build_rules_modal()
 	_build_upgrades_modal()
 	_build_decision_modal()
@@ -778,21 +803,21 @@ func _build_hud() -> void:
 	_upgrades_btn.visible = false
 	br_h.add_child(_upgrades_btn)
 
-	var vape_btn := Button.new()
-	vape_btn.text = "Вейп [V]"
-	vape_btn.tooltip_text = "Сделать затяжку вейпом [V]"
-	vape_btn.add_theme_font_size_override("font_size", 11)
-	_style_button(vape_btn, Color(0.08, 0.18, 0.26, 0.90), COL_CYAN, 7, 9, 5)
-	vape_btn.pressed.connect(func(): vape_requested.emit())
-	br_h.add_child(vape_btn)
+	_vape_dock_btn = Button.new()
+	_vape_dock_btn.text = "Вейп [V]"
+	_vape_dock_btn.tooltip_text = "Сделать затяжку вейпом"
+	_vape_dock_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_vape_dock_btn, Color(0.08, 0.18, 0.26, 0.90), COL_CYAN, 7, 9, 5)
+	_vape_dock_btn.pressed.connect(func(): vape_requested.emit())
+	br_h.add_child(_vape_dock_btn)
 
-	var phone_btn := Button.new()
-	phone_btn.text = "Телефон [M]"
-	phone_btn.tooltip_text = "Достать смартфон: кейсы CS:GO и сайт знакомств PoolMatch [M]"
-	phone_btn.add_theme_font_size_override("font_size", 11)
-	_style_button(phone_btn, Color(0.28, 0.18, 0.05, 0.92), COL_GOLD, 7, 9, 5)
-	phone_btn.pressed.connect(func(): toggle_phone())
-	br_h.add_child(phone_btn)
+	_phone_dock_btn = Button.new()
+	_phone_dock_btn.text = "Телефон [M]"
+	_phone_dock_btn.tooltip_text = "Достать смартфон: кейсы CS:GO и сайт знакомств PoolMatch"
+	_phone_dock_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(_phone_dock_btn, Color(0.28, 0.18, 0.05, 0.92), COL_GOLD, 7, 9, 5)
+	_phone_dock_btn.pressed.connect(func(): toggle_phone())
+	br_h.add_child(_phone_dock_btn)
 
 	_cam_btn = Button.new()
 	_cam_btn.text = "Ходьба 3D [C]"
@@ -824,12 +849,20 @@ func _build_hud() -> void:
 	br_h.add_child(rules_btn)
 
 	var fs_dock_btn := Button.new()
-	fs_dock_btn.text = "⛶ [F11]"
+	fs_dock_btn.text = "⛶"
 	fs_dock_btn.tooltip_text = "На весь экран / В окне [F11]"
 	fs_dock_btn.add_theme_font_size_override("font_size", 11)
 	_style_button(fs_dock_btn, Color(0.08, 0.11, 0.15, 0.85), COL_CYAN, 7, 8, 5)
 	fs_dock_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
 	br_h.add_child(fs_dock_btn)
+
+	var set_dock_btn := Button.new()
+	set_dock_btn.text = "⚙"
+	set_dock_btn.tooltip_text = "Настройки (Видео, VSync, Бинды)"
+	set_dock_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(set_dock_btn, Color(0.08, 0.11, 0.15, 0.85), COL_GOLD, 7, 8, 5)
+	set_dock_btn.pressed.connect(func(): show_settings(true))
+	br_h.add_child(set_dock_btn)
 
 	var menu_btn := Button.new()
 	menu_btn.text = "Пауза [Esc]"
@@ -1038,18 +1071,27 @@ func _build_start_menu() -> void:
 	rules_menu_btn.pressed.connect(func(): toggle_rules())
 	foot_h.add_child(rules_menu_btn)
 
+	var set_menu_btn := Button.new()
+	set_menu_btn.text = "⚙ Настройки"
+	set_menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	set_menu_btn.custom_minimum_size = Vector2(0, 36)
+	set_menu_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(set_menu_btn, Color(0.08, 0.16, 0.24, 0.90), COL_CYAN)
+	set_menu_btn.pressed.connect(func(): show_settings(true))
+	foot_h.add_child(set_menu_btn)
+
 	_menu_fs_btn = Button.new()
-	_menu_fs_btn.text = "Весь экран [F11]"
-	_menu_fs_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_menu_fs_btn.custom_minimum_size = Vector2(0, 36)
-	_menu_fs_btn.add_theme_font_size_override("font_size", 12)
-	_style_button(_menu_fs_btn, Color(0.08, 0.16, 0.24, 0.90), COL_CYAN)
+	_menu_fs_btn.text = "⛶"
+	_menu_fs_btn.tooltip_text = "На весь экран / В окне [F11]"
+	_menu_fs_btn.custom_minimum_size = Vector2(40, 36)
+	_menu_fs_btn.add_theme_font_size_override("font_size", 13)
+	_style_button(_menu_fs_btn, Color(0.08, 0.14, 0.20, 0.90), COL_CYAN, 8, 6, 4)
 	_menu_fs_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
 	foot_h.add_child(_menu_fs_btn)
 
 	var quit_menu_btn := Button.new()
 	quit_menu_btn.text = "Выйти"
-	quit_menu_btn.custom_minimum_size = Vector2(88, 36)
+	quit_menu_btn.custom_minimum_size = Vector2(82, 36)
 	quit_menu_btn.add_theme_font_size_override("font_size", 12)
 	_style_button(quit_menu_btn, Color(0.26, 0.09, 0.10, 0.90), COL_CRIMSON)
 	quit_menu_btn.pressed.connect(func(): quit_game_requested.emit())
@@ -1462,10 +1504,17 @@ func _build_pause_modal() -> void:
 	rules_btn.pressed.connect(func(): toggle_rules())
 	v.add_child(rules_btn)
 
+	var set_pause_btn := Button.new()
+	set_pause_btn.text = "⚙ Настройки (Видео, VSync, Бинды)"
+	set_pause_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(set_pause_btn, Color(0.08, 0.18, 0.28, 0.94), COL_CYAN)
+	set_pause_btn.pressed.connect(func(): show_settings(true))
+	v.add_child(set_pause_btn)
+
 	_pause_fs_btn = Button.new()
 	_pause_fs_btn.text = "На весь экран [F11]"
 	_pause_fs_btn.custom_minimum_size = Vector2(0, 38)
-	_style_button(_pause_fs_btn, Color(0.08, 0.18, 0.28, 0.94), COL_CYAN)
+	_style_button(_pause_fs_btn)
 	_pause_fs_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
 	v.add_child(_pause_fs_btn)
 
@@ -2122,9 +2171,471 @@ func _finish_arcade_spin() -> void:
 
 func update_fullscreen_label(is_fs: bool) -> void:
 	if _menu_fs_btn:
-		_menu_fs_btn.text = "В окне [F11]" if is_fs else "Весь экран [F11]"
+		_menu_fs_btn.tooltip_text = "Переключить в окно [F11]" if is_fs else "На весь экран [F11]"
 	if _pause_fs_btn:
 		_pause_fs_btn.text = "Переключить в окно [F11]" if is_fs else "На весь экран [F11]"
+	if _settings != null:
+		_refresh_settings_ui()
+
+# ==============================================================================
+# AAA TABBED SETTINGS MODAL (VIDEO, RESOLUTION, VSYNC, AUDIO, MOUSE & KEYBINDS)
+# ==============================================================================
+
+func bind_settings(s: GameSettings) -> void:
+	_settings = s
+	_refresh_settings_ui()
+	refresh_bind_labels()
+
+func _build_settings_modal() -> void:
+	_settings_overlay = _make_modal_backdrop(0.82)
+	_settings_overlay.visible = false
+	add_child(_settings_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(680, 520)
+	card.add_theme_stylebox_override("panel", _make_glass(COL_GLASS_DEEP, Color(COL_CYAN.r, COL_CYAN.g, COL_CYAN.b, 0.55), 14, 1, 22, 18, 24))
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	card.add_child(v)
+
+	var title := Label.new()
+	title.text = "НАСТРОЙКИ ИГРЫ"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(title, 22, COL_CYAN, true)
+	v.add_child(title)
+
+	# 3 Tab Buttons: Video / Audio & Mouse / Keybinds
+	var tabs_h := HBoxContainer.new()
+	tabs_h.add_theme_constant_override("separation", 8)
+	v.add_child(tabs_h)
+
+	var tab_names := ["Видео и Экран", "Звук и Мышь", "Управление (Бинды)"]
+	_set_tab_btns.clear()
+	for ti in range(3):
+		var tb := Button.new()
+		tb.text = tab_names[ti]
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.custom_minimum_size = Vector2(0, 34)
+		tb.add_theme_font_size_override("font_size", 12)
+		var cap_t := ti
+		tb.pressed.connect(func(): _switch_settings_tab(cap_t))
+		tabs_h.add_child(tb)
+		_set_tab_btns.append(tb)
+
+	_set_views.clear()
+
+	# --- TAB 0: VIDEO ---
+	var vid_v := VBoxContainer.new()
+	vid_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vid_v.add_theme_constant_override("separation", 10)
+	v.add_child(vid_v)
+	_set_views.append(vid_v)
+
+	# Window Mode Row
+	var wm_row := _make_setting_row(vid_v, "Режим экрана")
+	_set_wmode_btns.clear()
+	var wm_labels := ["В окне", "Весь экран", "Без рамок"]
+	for i in range(3):
+		var b := Button.new()
+		b.text = wm_labels[i]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 11)
+		var idx := i
+		b.pressed.connect(func():
+			if _settings:
+				_settings.window_mode = idx
+				_apply_and_save_settings()
+		)
+		wm_row.add_child(b)
+		_set_wmode_btns.append(b)
+
+	# Resolution Row
+	var res_row := _make_setting_row(vid_v, "Разрешение")
+	_set_res_btns.clear()
+	for i in range(GameSettings.RESOLUTIONS.size()):
+		var r: Vector2i = GameSettings.RESOLUTIONS[i]
+		var b := Button.new()
+		b.text = "%d×%d" % [r.x, r.y]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 10)
+		var idx := i
+		b.pressed.connect(func():
+			if _settings:
+				_settings.resolution_idx = idx
+				_apply_and_save_settings()
+		)
+		res_row.add_child(b)
+		_set_res_btns.append(b)
+
+	# VSync Row
+	var vs_row := _make_setting_row(vid_v, "Вертикальная синхр. (VSync)")
+	_set_vsync_btns.clear()
+	for i in range(2):
+		var b := Button.new()
+		b.text = "Вкл" if i == 1 else "Выкл"
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 11)
+		var flag: bool = (i == 1)
+		b.pressed.connect(func():
+			if _settings:
+				_settings.vsync_enabled = flag
+				_apply_and_save_settings()
+		)
+		vs_row.add_child(b)
+		_set_vsync_btns.append(b)
+
+	# FPS Limit Row
+	var fps_row := _make_setting_row(vid_v, "Лимит FPS")
+	_set_fps_btns.clear()
+	for i in range(GameSettings.FPS_LIMITS.size()):
+		var fl: int = GameSettings.FPS_LIMITS[i]
+		var b := Button.new()
+		b.text = "Без лимита" if fl == 0 else str(fl)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 11)
+		var idx := i
+		b.pressed.connect(func():
+			if _settings:
+				_settings.fps_limit_idx = idx
+				_apply_and_save_settings()
+		)
+		fps_row.add_child(b)
+		_set_fps_btns.append(b)
+
+	# MSAA 3D Row
+	var msaa_row := _make_setting_row(vid_v, "Сглаживание 3D (MSAA)")
+	_set_msaa_btns.clear()
+	var msaa_names := ["Выкл", "2×", "4×"]
+	for i in range(3):
+		var b := Button.new()
+		b.text = msaa_names[i]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 11)
+		var idx := i
+		b.pressed.connect(func():
+			if _settings:
+				_settings.msaa_idx = idx
+				_apply_and_save_settings()
+		)
+		msaa_row.add_child(b)
+		_set_msaa_btns.append(b)
+
+	# FOV Slider Row
+	var fov_row := _make_setting_row(vid_v, "Поле зрения (FOV)")
+	_set_fov_slider = HSlider.new()
+	_set_fov_slider.min_value = 48.0
+	_set_fov_slider.max_value = 92.0
+	_set_fov_slider.step = 1.0
+	_set_fov_slider.value = 56.0
+	_set_fov_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_set_fov_slider.focus_mode = Control.FOCUS_NONE
+	_set_fov_slider.value_changed.connect(func(val: float):
+		if _settings:
+			_settings.fov_deg = val
+			_set_fov_val_lbl.text = "%d°" % int(round(val))
+			_settings.save_settings()
+			settings_changed.emit()
+	)
+	fov_row.add_child(_set_fov_slider)
+	_set_fov_val_lbl = Label.new()
+	_set_fov_val_lbl.text = "56°"
+	_set_fov_val_lbl.custom_minimum_size = Vector2(46, 0)
+	_set_fov_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_style_label(_set_fov_val_lbl, 13, COL_GOLD, true, false, false)
+	fov_row.add_child(_set_fov_val_lbl)
+
+	# --- TAB 1: AUDIO & MOUSE ---
+	var aud_v := VBoxContainer.new()
+	aud_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	aud_v.add_theme_constant_override("separation", 14)
+	aud_v.visible = false
+	v.add_child(aud_v)
+	_set_views.append(aud_v)
+
+	# Master Volume
+	var vol_row := _make_setting_row(aud_v, "Общая громкость")
+	_set_vol_slider = HSlider.new()
+	_set_vol_slider.min_value = 0.0
+	_set_vol_slider.max_value = 100.0
+	_set_vol_slider.step = 1.0
+	_set_vol_slider.value = 85.0
+	_set_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_set_vol_slider.focus_mode = Control.FOCUS_NONE
+	_set_vol_slider.value_changed.connect(func(val: float):
+		if _settings:
+			_settings.master_volume = val / 100.0
+			_set_vol_val_lbl.text = "%d%%" % int(round(val))
+			_apply_and_save_settings()
+	)
+	vol_row.add_child(_set_vol_slider)
+	_set_vol_val_lbl = Label.new()
+	_set_vol_val_lbl.text = "85%"
+	_set_vol_val_lbl.custom_minimum_size = Vector2(52, 0)
+	_set_vol_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_style_label(_set_vol_val_lbl, 13, COL_EMERALD, true, false, false)
+	vol_row.add_child(_set_vol_val_lbl)
+
+	# Mouse Sensitivity
+	var sens_row := _make_setting_row(aud_v, "Чувствительность мыши")
+	_set_sens_slider = HSlider.new()
+	_set_sens_slider.min_value = 0.30
+	_set_sens_slider.max_value = 2.50
+	_set_sens_slider.step = 0.05
+	_set_sens_slider.value = 1.0
+	_set_sens_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_set_sens_slider.focus_mode = Control.FOCUS_NONE
+	_set_sens_slider.value_changed.connect(func(val: float):
+		if _settings:
+			_settings.mouse_sens = val
+			_set_sens_val_lbl.text = "%.2f×" % val
+			_settings.save_settings()
+			settings_changed.emit()
+	)
+	sens_row.add_child(_set_sens_slider)
+	_set_sens_val_lbl = Label.new()
+	_set_sens_val_lbl.text = "1.00×"
+	_set_sens_val_lbl.custom_minimum_size = Vector2(52, 0)
+	_set_sens_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_style_label(_set_sens_val_lbl, 13, COL_CYAN, true, false, false)
+	sens_row.add_child(_set_sens_val_lbl)
+
+	# Invert Mouse Y
+	var inv_row := _make_setting_row(aud_v, "Инверсия мыши по Y")
+	_set_inv_btns.clear()
+	for i in range(2):
+		var b := Button.new()
+		b.text = "Вкл" if i == 1 else "Выкл"
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 32)
+		b.add_theme_font_size_override("font_size", 11)
+		var flag: bool = (i == 1)
+		b.pressed.connect(func():
+			if _settings:
+				_settings.invert_y = flag
+				_apply_and_save_settings()
+		)
+		inv_row.add_child(b)
+		_set_inv_btns.append(b)
+
+	# --- TAB 2: CUSTOM KEYBINDS ---
+	var bind_v := VBoxContainer.new()
+	bind_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bind_v.add_theme_constant_override("separation", 6)
+	bind_v.visible = false
+	v.add_child(bind_v)
+	_set_views.append(bind_v)
+
+	_set_bind_hint_lbl = Label.new()
+	_set_bind_hint_lbl.text = "Нажмите на клавишу справа, чтобы переназначить бинд (работает на RU и EN раскладке)"
+	_set_bind_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_set_bind_hint_lbl, 11, COL_TEXT_SEC, false, true, false)
+	bind_v.add_child(_set_bind_hint_lbl)
+
+	var b_scroll := ScrollContainer.new()
+	b_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	b_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	bind_v.add_child(b_scroll)
+
+	var b_list := VBoxContainer.new()
+	b_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_list.add_theme_constant_override("separation", 5)
+	b_scroll.add_child(b_list)
+
+	_set_bind_btns.clear()
+	for bd in GameSettings.BIND_DEFS:
+		var aid: String = str(bd["id"])
+		var row_p := PanelContainer.new()
+		row_p.add_theme_stylebox_override("panel", _make_glass(Color(0.06, 0.09, 0.13, 0.92), Color(1, 1, 1, 0.08), 8, 1, 10, 5, 0))
+		b_list.add_child(row_p)
+
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 8)
+		row_p.add_child(rh)
+
+		var lbl := Label.new()
+		lbl.text = str(bd["label"])
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_style_label(lbl, 12, COL_TEXT_PRI, false, true, false)
+		rh.add_child(lbl)
+
+		var kb := Button.new()
+		kb.text = "[%s]" % GameSettings.key_to_short_name(int(bd["default"]))
+		kb.custom_minimum_size = Vector2(126, 28)
+		kb.add_theme_font_size_override("font_size", 11)
+		_style_button(kb, Color(0.10, 0.16, 0.24, 0.95), COL_GOLD, 6, 8, 3)
+		var cap_aid := aid
+		kb.pressed.connect(func(): _begin_rebind(cap_aid))
+		rh.add_child(kb)
+		_set_bind_btns[aid] = kb
+
+	# Modal Footer (Reset Defaults / Close)
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 10)
+	v.add_child(foot)
+
+	var reset_btn := Button.new()
+	reset_btn.text = "Сбросить по умолчанию"
+	reset_btn.custom_minimum_size = Vector2(200, 38)
+	_style_button(reset_btn, Color(0.28, 0.11, 0.12, 0.94), COL_CRIMSON)
+	reset_btn.pressed.connect(func():
+		if _settings:
+			_rebinding_action = ""
+			_settings.reset_defaults(true)
+			_apply_and_save_settings()
+			refresh_bind_labels()
+			show_toast("НАСТРОЙКИ СБРОШЕНЫ", "Возвращены стандартные параметры и бинды.", false, 2.0)
+	)
+	foot.add_child(reset_btn)
+
+	var done_btn := Button.new()
+	done_btn.text = "Готово [Esc]"
+	done_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	done_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(done_btn, Color(0.10, 0.44, 0.26, 0.96), COL_GOLD)
+	done_btn.pressed.connect(func(): show_settings(false))
+	foot.add_child(done_btn)
+
+	_switch_settings_tab(0)
+
+func _make_setting_row(parent: VBoxContainer, label_txt: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	parent.add_child(row)
+
+	var lbl := Label.new()
+	lbl.text = label_txt
+	lbl.custom_minimum_size = Vector2(210, 0)
+	_style_label(lbl, 12, COL_TEXT_PRI, false, true, false)
+	row.add_child(lbl)
+
+	var ctrl_h := HBoxContainer.new()
+	ctrl_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ctrl_h.add_theme_constant_override("separation", 6)
+	row.add_child(ctrl_h)
+	return ctrl_h
+
+func _switch_settings_tab(idx: int) -> void:
+	_rebinding_action = ""
+	for i in range(_set_views.size()):
+		_set_views[i].visible = (i == idx)
+	for i in range(_set_tab_btns.size()):
+		var sel: bool = (i == idx)
+		_style_button(_set_tab_btns[i], Color(0.12, 0.28, 0.44, 0.98) if sel else Color(0.07, 0.10, 0.14, 0.85), COL_CYAN if sel else COL_GOLD, 8)
+	_refresh_settings_ui()
+
+func show_settings(open: bool) -> void:
+	if _settings_overlay == null:
+		return
+	_rebinding_action = ""
+	_settings_overlay.visible = open
+	if open:
+		set_phone_open(false)
+		show_arcade(false)
+		_refresh_settings_ui()
+	phone_state_changed.emit(open)
+
+func is_settings_open() -> bool:
+	return _settings_overlay != null and _settings_overlay.visible
+
+func is_listening_for_bind() -> bool:
+	return is_settings_open() and _rebinding_action != ""
+
+func _begin_rebind(action_id: String) -> void:
+	_rebinding_action = action_id
+	if _set_bind_hint_lbl:
+		_set_bind_hint_lbl.text = "Нажмите любую клавишу на клавиатуре... (Esc — отмена)"
+		_set_bind_hint_lbl.add_theme_color_override("font_color", COL_GOLD)
+	_refresh_settings_ui()
+
+func cancel_rebind() -> void:
+	_rebinding_action = ""
+	if _set_bind_hint_lbl:
+		_set_bind_hint_lbl.text = "Нажмите на клавишу справа, чтобы переназначить бинд (работает на RU и EN раскладке)"
+		_set_bind_hint_lbl.add_theme_color_override("font_color", COL_TEXT_SEC)
+	_refresh_settings_ui()
+
+func assign_rebind_key(keycode: int) -> void:
+	if _rebinding_action == "" or _settings == null:
+		return
+	_settings.set_bind(_rebinding_action, keycode)
+	_rebinding_action = ""
+	if _set_bind_hint_lbl:
+		_set_bind_hint_lbl.text = "Бинд сохранён! Нажмите на другую клавишу, чтобы изменить ещё."
+		_set_bind_hint_lbl.add_theme_color_override("font_color", COL_EMERALD)
+	ui_sound_requested.emit("phone_pop", 0.85)
+	_refresh_settings_ui()
+	refresh_bind_labels()
+	settings_changed.emit()
+
+func _apply_and_save_settings() -> void:
+	if _settings == null:
+		return
+	_settings.save_settings()
+	_settings.apply_video_and_audio(get_viewport())
+	_refresh_settings_ui()
+	settings_changed.emit()
+
+func _refresh_settings_ui() -> void:
+	if _settings == null:
+		return
+	var sel_bg := Color(0.10, 0.42, 0.28, 0.96)
+	var def_bg := Color(0.07, 0.10, 0.14, 0.86)
+	for i in range(_set_wmode_btns.size()):
+		_style_button(_set_wmode_btns[i], sel_bg if i == _settings.window_mode else def_bg, COL_EMERALD if i == _settings.window_mode else COL_GOLD, 6)
+	for i in range(_set_res_btns.size()):
+		var active: bool = (i == _settings.resolution_idx)
+		_set_res_btns[i].disabled = (_settings.window_mode != 0)
+		_style_button(_set_res_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6, 4, 4)
+	for i in range(_set_vsync_btns.size()):
+		var active: bool = ((i == 1) == _settings.vsync_enabled)
+		_style_button(_set_vsync_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6)
+	for i in range(_set_fps_btns.size()):
+		var active: bool = (i == _settings.fps_limit_idx)
+		_style_button(_set_fps_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6, 4, 4)
+	for i in range(_set_msaa_btns.size()):
+		var active: bool = (i == _settings.msaa_idx)
+		_style_button(_set_msaa_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6)
+	for i in range(_set_inv_btns.size()):
+		var active: bool = ((i == 1) == _settings.invert_y)
+		_style_button(_set_inv_btns[i], sel_bg if active else def_bg, COL_EMERALD if active else COL_GOLD, 6)
+
+	if _set_fov_slider:
+		_set_fov_slider.set_value_no_signal(_settings.fov_deg)
+		_set_fov_val_lbl.text = "%d°" % int(round(_settings.fov_deg))
+	if _set_vol_slider:
+		_set_vol_slider.set_value_no_signal(_settings.master_volume * 100.0)
+		_set_vol_val_lbl.text = "%d%%" % int(round(_settings.master_volume * 100.0))
+	if _set_sens_slider:
+		_set_sens_slider.set_value_no_signal(_settings.mouse_sens)
+		_set_sens_val_lbl.text = "%.2f×" % _settings.mouse_sens
+
+	for aid in _set_bind_btns.keys():
+		var btn: Button = _set_bind_btns[aid]
+		if str(aid) == _rebinding_action:
+			btn.text = "Нажмите..."
+			_style_button(btn, Color(0.56, 0.34, 0.06, 0.98), COL_GOLD, 6, 8, 3)
+		else:
+			btn.text = "[%s]" % _settings.get_bind_name(str(aid))
+			_style_button(btn, Color(0.10, 0.16, 0.24, 0.95), COL_CYAN, 6, 8, 3)
+
+func refresh_bind_labels() -> void:
+	if _settings == null:
+		return
+	if _vape_dock_btn:
+		_vape_dock_btn.text = "Вейп [%s]" % _settings.get_bind_name("vape")
+	if _phone_dock_btn:
+		_phone_dock_btn.text = "Телефон [%s]" % _settings.get_bind_name("phone")
 
 func update_toilet_hud(show_wc: bool, relief_pct: float, acc_pct: int) -> void:
 	if _toilet_panel == null:
@@ -2153,7 +2664,7 @@ func add_phone_balance(amount: float) -> void:
 	_refresh_arcade_balance()
 
 func is_any_modal_open() -> bool:
-	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible or is_phone_open() or is_arcade_open()
+	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible or is_phone_open() or is_arcade_open() or is_settings_open()
 
 func show_toast(title: String, subtitle: String, is_foul: bool = false, duration: float = 3.0) -> void:
 	_toast_title.text = title

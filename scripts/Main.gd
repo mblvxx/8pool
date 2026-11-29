@@ -29,6 +29,7 @@ var _sound: SoundGen
 var _hud: PoolHUD
 var _camera: Camera3D
 var _net: PoolNetwork
+var _settings: GameSettings
 
 var _ball_meshes: Array[MeshInstance3D] = []
 var _ball_shadows: Array[MeshInstance3D] = []
@@ -183,6 +184,8 @@ var _ai_pending_shot: Dictionary = {}
 var _ai_stage: int = 0
 
 func _ready() -> void:
+	_settings = GameSettings.new()
+	_settings.apply_video_and_audio(get_viewport())
 	_physics = PoolPhysics.new()
 	_rules = PoolRules.new()
 
@@ -236,6 +239,8 @@ func _ready() -> void:
 	_hud = PoolHUD.new()
 	add_child(_hud)
 	_connect_hud_signals()
+	_hud.bind_settings(_settings)
+	_hud.update_fullscreen_label(_settings.window_mode != 0)
 
 	# Rack balls attractively behind the start menu
 	_rules.rack_balls(_physics)
@@ -380,6 +385,7 @@ func _connect_hud_signals() -> void:
 	_hud.vape_requested.connect(_trigger_vape)
 	_hud.arcade_spin_triggered.connect(func(): _room.trigger_arcade_lever_spin(2.2))
 	_hud.fullscreen_toggle_requested.connect(_toggle_fullscreen)
+	_hud.settings_changed.connect(func(): _update_mouse_capture())
 	_hud.ui_sound_requested.connect(func(ev: String, intensity: float): _sound.play_event(ev, intensity))
 	_hud.phone_state_changed.connect(func(_open: bool): _update_mouse_capture())
 	_hud.decision_chosen.connect(_on_decision_chosen)
@@ -1283,9 +1289,10 @@ func _get_phys_key(ke: InputEventKey) -> int:
 	return ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode
 
 func _toggle_fullscreen() -> void:
-	var mode := DisplayServer.window_get_mode()
-	var is_now_fs: bool = (mode != DisplayServer.WINDOW_MODE_FULLSCREEN and mode != DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
-	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if is_now_fs else DisplayServer.WINDOW_MODE_WINDOWED)
+	var is_now_fs: bool = (_settings.window_mode == 0)
+	_settings.window_mode = 1 if is_now_fs else 0
+	_settings.save_settings()
+	_settings.apply_video_and_audio(get_viewport())
 	_hud.update_fullscreen_label(is_now_fs)
 
 func _input(event: InputEvent) -> void:
@@ -1293,14 +1300,22 @@ func _input(event: InputEvent) -> void:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
 			var code: int = _get_phys_key(ke)
+			# If Settings modal is waiting for a new custom keybind, capture it right here!
+			if _hud.is_listening_for_bind():
+				if code == KEY_ESCAPE:
+					_hud.cancel_rebind()
+				else:
+					_hud.assign_rebind_key(code)
+				get_viewport().set_input_as_handled()
+				return
 			# Fullscreen toggle on [F11] or [Alt + Enter] works EVERYWHERE (menu & in-game!)
 			if code == KEY_F11 or (ke.alt_pressed and (code == KEY_ENTER or code == KEY_KP_ENTER)):
 				_toggle_fullscreen()
 				get_viewport().set_input_as_handled()
 				return
-			# Smartphone hotkey on completely free physical key [M] (works in both RU 'Ь' & EN 'M'!)
-			if code == KEY_M:
-				if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
+			# Smartphone hotkey using player's custom bind (default [M], works in both RU & EN!)
+			if code == _settings.get_bind("phone"):
+				if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open() and not _hud.is_settings_open():
 					if _charging_drag or _charging_space:
 						_cancel_charge()
 					_pee_mouse_held = false
@@ -1314,18 +1329,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		var ke := event as InputEventKey
 		var code: int = _get_phys_key(ke)
 		if ke.pressed and not ke.echo:
-			if code == KEY_H and not _hud.is_lan_lobby_open():
+			if code == KEY_H and not _hud.is_lan_lobby_open() and not _hud.is_settings_open():
 				_hud.toggle_rules()
 				_update_mouse_capture()
 				return
-			if code == KEY_U and _tiger_mode and not _hud.is_lan_lobby_open() and _phase != PoolConstants.GamePhase.MENU:
+			if code == _settings.get_bind("upgrades") and _tiger_mode and not _hud.is_lan_lobby_open() and not _hud.is_settings_open() and _phase != PoolConstants.GamePhase.MENU:
 				_refresh_upgrades_hud()
 				_hud.toggle_upgrades()
 				_update_mouse_capture()
 				return
 			if _hud.is_any_modal_open():
 				if code == KEY_ESCAPE:
-					if _hud.is_arcade_open():
+					if _hud.is_settings_open():
+						_hud.show_settings(false)
+					elif _hud.is_arcade_open():
 						_hud.show_arcade(false)
 					elif _hud.is_phone_open():
 						_hud.set_phone_open(false)
@@ -1354,7 +1371,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_hud.show_pause(true)
 					_update_mouse_capture()
 				return
-			if code == KEY_C:
+			if code == _settings.get_bind("camera"):
 				_cycle_camera()
 				return
 			if code == KEY_BACKSPACE and _phase == PoolConstants.GamePhase.AIMING:
@@ -1367,36 +1384,35 @@ func _unhandled_input(event: InputEvent) -> void:
 				_rules.ball_in_hand = true
 				_enter_turn_phase()
 				return
-			if code == KEY_F and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("brawl_hit") and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_trigger_player_brawl_swing()
 				return
-			if code == KEY_G and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("brawl_chalk") and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_throw_chalk_cube(true)
 				return
-			if code == KEY_T and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("brawl_ball") and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_handle_player_ball_grab_or_throw()
 				return
-			if code == KEY_X and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("chalk") and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if not _charging_drag and not _charging_space:
 					_trigger_chalk_cue()
 				return
-			if code == KEY_V and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("vape") and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if not _charging_drag and not _charging_space:
 					_trigger_vape()
-					# In Tiger mode, blowing sweet vapor right next to the Tiger also makes him purr!
 					if _tiger_mode and _walk_pos.distance_to(_tiger.world_pos) <= 2.65:
 						_try_pet_tiger()
 				return
-			if code == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == _settings.get_bind("pet_tiger") and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				_try_pet_tiger()
 				return
-			if code == KEY_E and _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			if code == _settings.get_bind("interact") and _camera_mode == PoolConstants.CameraMode.WALK_3D:
 				# Near the 3D Arcade Slot Machine -> open Lucky 8 Slots in ANY phase!
 				if not _in_shot_stance and _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.85 and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 					_hud.show_arcade(true)
@@ -1412,8 +1428,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _phase == PoolConstants.GamePhase.AIMING and code >= KEY_1 and code <= KEY_6:
 				_call_pocket(int(code - KEY_1))
 				return
-			# Key Q calls whichever pocket you're looking at in 3D!
-			if code == KEY_Q and _phase == PoolConstants.GamePhase.AIMING and not _rules.is_break_shot:
+			# Call pocket under gaze!
+			if code == _settings.get_bind("call_pocket") and _phase == PoolConstants.GamePhase.AIMING and not _rules.is_break_shot:
 				var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
 				var p_idx := _find_pocket_at_point(gaze_pt)
 				if p_idx != -1:
@@ -1480,8 +1496,10 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 	if not _in_shot_stance:
 		if event is InputEventMouseMotion:
 			var mm := event as InputEventMouseMotion
-			_walk_yaw -= mm.relative.x * 0.0026
-			_walk_pitch = clampf(_walk_pitch - mm.relative.y * 0.0024, -1.22, 0.65)
+			var ms: float = _settings.mouse_sens if _settings else 1.0
+			var y_sign: float = -1.0 if (_settings and _settings.invert_y) else 1.0
+			_walk_yaw -= mm.relative.x * 0.0026 * ms
+			_walk_pitch = clampf(_walk_pitch - mm.relative.y * 0.0024 * ms * y_sign, -1.22, 0.65)
 		elif event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -1535,7 +1553,8 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 			_shot_power = clampf(_drag_pull_accum / 220.0, 0.0, 1.0)
 			_hud.update_power(_shot_power, _get_player_power_mult(_rules.current_player))
 			return
-		var sens: float = 0.00075 if Input.is_key_pressed(KEY_SHIFT) else 0.0028
+		var ms: float = _settings.mouse_sens if _settings else 1.0
+		var sens: float = (0.00075 if Input.is_key_pressed(KEY_SHIFT) else 0.0028) * ms
 		_aim_dir = _aim_dir.rotated(mm.relative.x * sens).normalized()
 		# Subtle vertical mouse adjusts stance eye elevation (low cue-line to higher table overview)
 		_stance_height = clampf(_stance_height + mm.relative.y * 0.0008, 0.16, 0.68)
@@ -2004,7 +2023,8 @@ func _cycle_felt() -> void:
 func _update_camera(delta: float) -> void:
 	var target_pos: Vector3
 	var target_quat: Quaternion
-	var target_fov: float = 56.0
+	var base_fov: float = _settings.fov_deg if _settings else 60.0
+	var target_fov: float = base_fov
 	var smooth_speed: float = 10.0
 
 	if _phase == PoolConstants.GamePhase.MENU:
@@ -2013,7 +2033,7 @@ func _update_camera(delta: float) -> void:
 		target_pos = Vector3(sin(t) * 2.35, 0.88, cos(t) * 1.95)
 		var look_xform := Transform3D(Basis(), target_pos).looking_at(Vector3(0.0, 0.02, 0.0), Vector3.UP)
 		target_quat = look_xform.basis.get_rotation_quaternion()
-		target_fov = 52.0
+		target_fov = clampf(base_fov - 6.0, 44.0, 88.0)
 		smooth_speed = 4.0
 	elif _camera_mode == PoolConstants.CameraMode.WALK_3D:
 		if _in_shot_stance:
@@ -2029,7 +2049,7 @@ func _update_camera(delta: float) -> void:
 			var look_pt := Vector3(cue_p.x + d.x * 0.72, PoolConstants.BALL_RADIUS, cue_p.y + d.y * 0.72)
 			var look_xform := Transform3D(Basis(), target_pos).looking_at(look_pt, Vector3.UP)
 			target_quat = look_xform.basis.get_rotation_quaternion()
-			target_fov = 48.0
+			target_fov = clampf(base_fov - 10.0, 42.0, 82.0)
 			smooth_speed = 11.0
 		else:
 			# Standing first-person walk / sprint / jump around the table!
@@ -2040,7 +2060,7 @@ func _update_camera(delta: float) -> void:
 			var basis_yaw := Basis(Vector3.UP, _walk_yaw)
 			var basis_pitch := Basis(Vector3.RIGHT, _walk_pitch)
 			target_quat = (basis_yaw * basis_pitch).get_rotation_quaternion()
-			target_fov = 65.5 if (_is_walking_this_frame and _is_sprinting_this_frame) else 60.0
+			target_fov = (base_fov + 5.5) if (_is_walking_this_frame and _is_sprinting_this_frame) else base_fov
 			smooth_speed = 18.0
 	else:
 		# Free 3D Orbit around the table (always angled 3D, never flat top-down!)
@@ -2049,7 +2069,7 @@ func _update_camera(delta: float) -> void:
 		target_pos = Vector3(sin(_orbit_yaw) * horiz, vert, cos(_orbit_yaw) * horiz)
 		var look_xform := Transform3D(Basis(), target_pos).looking_at(Vector3(0.0, 0.02, 0.0), Vector3.UP)
 		target_quat = look_xform.basis.get_rotation_quaternion()
-		target_fov = 48.0
+		target_fov = clampf(base_fov - 10.0, 42.0, 82.0)
 		smooth_speed = 9.0
 
 	var w: float = clampf(delta * smooth_speed, 0.0, 1.0)
@@ -3277,10 +3297,12 @@ func _update_restroom_and_arcade(delta: float) -> void:
 	if in_wc and not _hud.is_any_modal_open():
 		var acc_pct: int = 100 if _pee_total == 0 else int(round(100.0 * float(_pee_hits) / float(_pee_total)))
 		_hud.update_toilet_hud(true, _pee_relief, acc_pct)
-		_hud.set_action_prompt("WC • Зажми [ЛКМ] или [P], чтобы управлять жёлтой струёй мышкой в красную мишень!  •  [M] телефон")
+		var pee_key_name: String = _settings.get_bind_name("pee")
+		var phone_key_name: String = _settings.get_bind_name("phone")
+		_hud.set_action_prompt("WC • Зажми [ЛКМ] или [%s], чтобы управлять жёлтой струёй мышкой в красную мишень!  •  [%s] телефон" % [pee_key_name, phone_key_name])
 		_zone_prompt_active = true
 
-		streaming_now = _pee_mouse_held or Input.is_physical_key_pressed(KEY_P)
+		streaming_now = _pee_mouse_held or Input.is_physical_key_pressed(_settings.get_bind("pee"))
 		if streaming_now:
 			_pee_spawn_accum += delta
 			while _pee_spawn_accum >= 0.015:
@@ -3292,7 +3314,7 @@ func _update_restroom_and_arcade(delta: float) -> void:
 		_pee_mouse_held = false
 		_hud.update_toilet_hud(false, 0.0, 100)
 		if near_arcade and not _hud.is_any_modal_open():
-			_hud.set_action_prompt("🎰 ИГРОВОЙ АВТОМАТ «LUCKY 8» • Нажмите [E] или [ЛКМ], чтобы крутить слоты!  •  [M] телефон")
+			_hud.set_action_prompt("🎰 ИГРОВОЙ АВТОМАТ «LUCKY 8» • Нажмите [%s] или [ЛКМ], чтобы крутить слоты!  •  [%s] телефон" % [_settings.get_bind_name("interact"), _settings.get_bind_name("phone")])
 			_zone_prompt_active = true
 		elif _zone_prompt_active:
 			_zone_prompt_active = false
