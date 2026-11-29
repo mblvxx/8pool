@@ -19,6 +19,7 @@ signal mute_toggled(muted: bool)
 signal spin_changed(spin_xy: Vector2)
 signal chalk_requested()
 signal vape_requested()
+signal arcade_spin_triggered()
 signal ui_sound_requested(event_type: String, intensity: float)
 signal phone_state_changed(is_open: bool)
 signal decision_chosen(choice: String)
@@ -144,6 +145,25 @@ var _gameover_title: Label
 var _gameover_desc: Label
 var _phone_overlay: CSPhoneOverlay
 
+# Arcade Slot Machine Modal ("LUCKY 8 SLOTS")
+var _arcade_overlay: ColorRect
+var _arcade_bal_lbl: Label
+var _arcade_reel_lbls: Array[Label] = []
+var _arcade_result_lbl: Label
+var _arcade_spin10_btn: Button
+var _arcade_spin50_btn: Button
+var _arcade_spinning: bool = false
+var _arcade_spin_t: float = 0.0
+var _arcade_bet: float = 10.0
+var _arcade_target_syms: Array[int] = [0, 0, 0]
+var _arcade_tick_accum: float = 0.0
+const SLOT_SYMBOLS := ["🍒", "🍋", "🔔", "💎", "🎱", "🐯", "7️⃣"]
+
+# Compact Restroom Aim / Relief HUD Pill (Only visible inside WC!)
+var _toilet_panel: PanelContainer
+var _toilet_bar: ProgressBar
+var _toilet_lbl: Label
+
 # LAN Lobby UI refs
 var _lan_name_edit: LineEdit
 var _lan_host_port_edit: LineEdit
@@ -177,6 +197,7 @@ func _ready() -> void:
 	_init_fonts()
 	_build_hud()
 	_build_phone_overlay()
+	_build_arcade_modal()
 	_build_start_menu()
 	_build_lan_lobby_modal()
 	_build_pause_modal()
@@ -233,6 +254,22 @@ func _process(delta: float) -> void:
 		_power_gauge_panel.modulate.a = _gauge_alpha
 	elif not _gauge_target_visible:
 		_power_gauge_panel.visible = false
+
+	# Arcade Slot Machine spinning animation
+	if _arcade_spinning:
+		_arcade_spin_t += delta
+		_arcade_tick_accum += delta
+		var stop_times := [1.15, 1.65, 2.15]
+		if _arcade_tick_accum >= 0.07:
+			_arcade_tick_accum = 0.0
+			ui_sound_requested.emit("case_tick", 0.65)
+			for i in range(3):
+				if _arcade_spin_t < stop_times[i]:
+					_arcade_reel_lbls[i].text = SLOT_SYMBOLS[randi() % SLOT_SYMBOLS.size()]
+				else:
+					_arcade_reel_lbls[i].text = SLOT_SYMBOLS[_arcade_target_syms[i]]
+		if _arcade_spin_t >= 2.22:
+			_finish_arcade_spin()
 
 # ==============================================================================
 # MODERN STYLEBOX & TYPOGRAPHY HELPERS
@@ -747,8 +784,8 @@ func _build_hud() -> void:
 	br_h.add_child(vape_btn)
 
 	var phone_btn := Button.new()
-	phone_btn.text = "Кейсы [↑]"
-	phone_btn.tooltip_text = "Достать телефон с кейсами CS:GO [Стрелка вверх]"
+	phone_btn.text = "Телефон [M]"
+	phone_btn.tooltip_text = "Достать смартфон: кейсы CS:GO и сайт знакомств PoolMatch [M]"
 	phone_btn.add_theme_font_size_override("font_size", 11)
 	_style_button(phone_btn, Color(0.28, 0.18, 0.05, 0.92), COL_GOLD, 7, 9, 5)
 	phone_btn.pressed.connect(func(): toggle_phone())
@@ -789,6 +826,40 @@ func _build_hud() -> void:
 	_style_button(menu_btn, Color(0.24, 0.09, 0.10, 0.90), COL_CRIMSON, 7, 10, 5)
 	menu_btn.pressed.connect(func(): toggle_pause())
 	br_h.add_child(menu_btn)
+
+	# ------------------------------------------------------------------
+	# 9. COMPACT RESTROOM RELIEF & ACCURACY HUD (Only visible in WC!)
+	# ------------------------------------------------------------------
+	_toilet_panel = PanelContainer.new()
+	_toilet_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_toilet_panel.offset_top = 86
+	_toilet_panel.offset_left = -168
+	_toilet_panel.offset_right = 168
+	_toilet_panel.add_theme_stylebox_override("panel", _make_glass(Color(0.04, 0.09, 0.14, 0.88), Color(0.28, 0.84, 1.0, 0.55), 10, 1, 12, 8, 10))
+	_toilet_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toilet_panel.visible = false
+	_hud_root.add_child(_toilet_panel)
+
+	var tv_wc := VBoxContainer.new()
+	tv_wc.add_theme_constant_override("separation", 4)
+	tv_wc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toilet_panel.add_child(tv_wc)
+
+	_toilet_lbl = Label.new()
+	_toilet_lbl.text = "WC • Облегчение: 0%  •  Меткость: 100%"
+	_toilet_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_toilet_lbl, 11, Color(0.95, 0.92, 0.45), true, false, false)
+	tv_wc.add_child(_toilet_lbl)
+
+	_toilet_bar = ProgressBar.new()
+	_toilet_bar.min_value = 0.0
+	_toilet_bar.max_value = 100.0
+	_toilet_bar.value = 0.0
+	_toilet_bar.show_percentage = false
+	_toilet_bar.custom_minimum_size = Vector2(0, 8)
+	_toilet_bar.add_theme_stylebox_override("background", _make_glass(Color(0.08, 0.12, 0.16), Color(1, 1, 1, 0.10), 4, 1, 0, 0, 0))
+	_toilet_bar.add_theme_stylebox_override("fill", _make_glass(Color(1.0, 0.86, 0.22), Color(0, 0, 0, 0), 4, 0, 0, 0, 0))
+	tv_wc.add_child(_toilet_bar)
 
 # ==============================================================================
 # MODERN ASYMMETRIC AAA MAIN MENU (Live 3D Hall Shines on the Right!)
@@ -966,7 +1037,7 @@ func _build_start_menu() -> void:
 
 	# Subtle bottom-right live 3D watermark caption on Main Menu
 	var wm := Label.new()
-	wm.text = "WASD + Shift спринт • Пробел прыжок • X мел • V вейп • ↑ телефон (кейсы CS:GO)"
+	wm.text = "WASD + Shift спринт • Пробел прыжок • X мел • V вейп • M смартфон (кейсы + знакомства)"
 	wm.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	wm.offset_right = -24
 	wm.offset_bottom = -18
@@ -1425,8 +1496,10 @@ func _build_rules_modal() -> void:
 [b][color=#f4d35e]2. Управление (3D от первого лица)[/color][/b]
 • [b]W / A / S / D[/b] + [b]Мышь[/b] — ходьба вокруг стола. [b]Shift[/b] — [b]Спринт[/b]! [b]Пробел[/b] — [b]Прыжок[/b]!
 • [b]X[/b] (или кнопка «МЕЛ») — [b]натереть кий мелком[/b]! На сухом кие при сильном винте возможен кикс.
-• [b]V[/b] — [b]затянуться вейпом[/b] (выпускает густое 3D-облако пара со сменой вкусов)!
-• [b]Стрелка вверх (↑)[/b] — [b]достать смартфон и крутить кейсы CS:GO[/b] (рулетка, ножи ★, StatTrak™ и инвентарь; за забитые шары дают +$15)!
+• [b]V[/b] — [b]затянуться вейпом[/b] (видят даже друзья по LAN, 4 вкуса и объёмный дым)!
+• [b]M[/b] — [b]достать смартфон[/b]: кейсы CS:GO (ножи ★, инвентарь) + [b]интернет PoolMatch[/b] (сайт знакомств, свайпы, мэтчи и чат)!
+• [b]Игровой автомат «Lucky 8»[/b] (у задней стены) — подойдите и нажмите [b]E[/b], чтобы крутить слоты!
+• [b]Туалетная комната (WC)[/b] — заходите в открытую дверь справа, зажмите [b]ЛКМ[/b] или [b]P[/b] и управляйте струёй мышкой прямо в мишень!
 • [b]E[/b] или [b]ЛКМ[/b] — встать в стойку удара. В стойке: [b]Shift[/b] — микро-прицел, [b]Зажать ЛКМ назад / Пробел[/b] — удар, [b]ПКМ[/b] — встать.
 • [b]I / J / K / L[/b] (или шар винта слева внизу) — накат / оттяжка / боковой винт. [b]C[/b] — камера. [b]Tab[/b] — курсор. [b]Esc[/b] — пауза и выход.
 
@@ -1818,10 +1891,220 @@ func _build_phone_overlay() -> void:
 		var hdr: String = "★ ВЫПАЛ ЗОЛОТОЙ ДРОП В CS:GO!" if is_gold else "ТАЙНЫЙ СКИН В CS:GO!"
 		show_toast(hdr, "%s (%s) — $%.2f!" % [item_name, rarity_label, price], false, 4.2)
 	)
+	_phone_overlay.dating_match_found.connect(func(person_name: String, tagline: String):
+		show_toast("💘 ЭТО МЭТЧ НА POOLMATCH!", "%s (%s) • +$25 бонус! Открой «Мэтчи» в телефоне." % [person_name, tagline], false, 3.6)
+	)
 	add_child(_phone_overlay)
+
+func _build_arcade_modal() -> void:
+	_arcade_overlay = _make_modal_backdrop(0.76)
+	_arcade_overlay.visible = false
+	add_child(_arcade_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_arcade_overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(460, 0)
+	card.add_theme_stylebox_override("panel", _make_glass(Color(0.06, 0.03, 0.11, 0.96), Color(1.0, 0.30, 0.72, 0.75), 16, 2, 24, 20, 24))
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	card.add_child(v)
+
+	var hdr := Label.new()
+	hdr.text = "🎰  LUCKY 8 SLOTS  🎰"
+	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(hdr, 24, COL_GOLD, true)
+	v.add_child(hdr)
+
+	_arcade_bal_lbl = Label.new()
+	_arcade_bal_lbl.text = "Баланс: $250.00"
+	_arcade_bal_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_label(_arcade_bal_lbl, 15, Color(0.32, 0.95, 0.56), true)
+	v.add_child(_arcade_bal_lbl)
+
+	var reels_h := HBoxContainer.new()
+	reels_h.alignment = BoxContainer.ALIGNMENT_CENTER
+	reels_h.add_theme_constant_override("separation", 12)
+	v.add_child(reels_h)
+
+	_arcade_reel_lbls.clear()
+	for i in range(3):
+		var rp := PanelContainer.new()
+		rp.custom_minimum_size = Vector2(104, 104)
+		rp.add_theme_stylebox_override("panel", _make_glass(Color(0.03, 0.04, 0.07, 0.98), COL_GOLD, 12, 2, 8, 8, 8))
+		reels_h.add_child(rp)
+
+		var rl := Label.new()
+		rl.text = ["7️⃣", "🎱", "7️⃣"][i]
+		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		rl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_style_label(rl, 44, COL_TEXT_PRI, true)
+		rp.add_child(rl)
+		_arcade_reel_lbls.append(rl)
+
+	_arcade_result_lbl = Label.new()
+	_arcade_result_lbl.text = "7️⃣7️⃣7️⃣ = ×50  •  🎱🎱🎱 = ×25  •  🐯🐯🐯 = ×15  •  Пара = ×2"
+	_arcade_result_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_arcade_result_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_style_label(_arcade_result_lbl, 12, Color(0.86, 0.90, 0.96), false, true)
+	v.add_child(_arcade_result_lbl)
+
+	var btns_h := HBoxContainer.new()
+	btns_h.add_theme_constant_override("separation", 10)
+	v.add_child(btns_h)
+
+	_arcade_spin10_btn = Button.new()
+	_arcade_spin10_btn.text = "КРУТИТЬ ($10)"
+	_arcade_spin10_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_arcade_spin10_btn.custom_minimum_size = Vector2(0, 44)
+	_arcade_spin10_btn.add_theme_font_size_override("font_size", 14)
+	_style_button(_arcade_spin10_btn, Color(0.10, 0.44, 0.26, 0.96), COL_GOLD, 9)
+	_arcade_spin10_btn.pressed.connect(func(): _start_arcade_spin(10.0))
+	btns_h.add_child(_arcade_spin10_btn)
+
+	_arcade_spin50_btn = Button.new()
+	_arcade_spin50_btn.text = "VIP СПИН ($50)"
+	_arcade_spin50_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_arcade_spin50_btn.custom_minimum_size = Vector2(0, 44)
+	_arcade_spin50_btn.add_theme_font_size_override("font_size", 14)
+	_style_button(_arcade_spin50_btn, Color(0.68, 0.16, 0.46, 0.96), COL_GOLD, 9)
+	_arcade_spin50_btn.pressed.connect(func(): _start_arcade_spin(50.0))
+	btns_h.add_child(_arcade_spin50_btn)
+
+	var foot_h := HBoxContainer.new()
+	foot_h.add_theme_constant_override("separation", 8)
+	v.add_child(foot_h)
+
+	var free_btn := Button.new()
+	free_btn.text = "+$100 Бесплатно"
+	free_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	free_btn.custom_minimum_size = Vector2(0, 34)
+	_style_button(free_btn, Color(0.10, 0.28, 0.20, 0.95), COL_EMERALD, 7)
+	free_btn.pressed.connect(func():
+		add_phone_balance(100.0)
+		_refresh_arcade_balance()
+		ui_sound_requested.emit("phone_pop", 0.7)
+	)
+	foot_h.add_child(free_btn)
+
+	var close_arc := Button.new()
+	close_arc.text = "Отойти [Esc]"
+	close_arc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	close_arc.custom_minimum_size = Vector2(0, 34)
+	_style_button(close_arc, Color(0.24, 0.10, 0.14, 0.95), COL_CRIMSON, 7)
+	close_arc.pressed.connect(func(): show_arcade(false))
+	foot_h.add_child(close_arc)
+
+func show_arcade(open: bool) -> void:
+	if _arcade_overlay:
+		_arcade_overlay.visible = open
+		if open:
+			set_phone_open(false)
+			_refresh_arcade_balance()
+		phone_state_changed.emit(open)
+
+func is_arcade_open() -> bool:
+	return _arcade_overlay != null and _arcade_overlay.visible
+
+func _refresh_arcade_balance() -> void:
+	if _arcade_bal_lbl and _phone_overlay:
+		_arcade_bal_lbl.text = "Баланс: $%.2f" % _phone_overlay.get_balance()
+
+func _start_arcade_spin(bet: float) -> void:
+	if _arcade_spinning or _phone_overlay == null:
+		return
+	if not _phone_overlay.spend_balance(bet):
+		_arcade_result_lbl.text = "Не хватает денег! Нажми [+$100 Бесплатно]!"
+		ui_sound_requested.emit("foul", 0.6)
+		return
+	_refresh_arcade_balance()
+	_arcade_bet = bet
+	_arcade_spinning = true
+	_arcade_spin_t = 0.0
+	_arcade_tick_accum = 0.0
+	_arcade_spin10_btn.disabled = true
+	_arcade_spin50_btn.disabled = true
+	_arcade_result_lbl.text = "Барабаны крутятся... 🎰"
+
+	# Generous fun slot odds!
+	var roll: float = randf()
+	if roll < 0.04:
+		_arcade_target_syms = [6, 6, 6] # 777 JACKPOT x50!
+	elif roll < 0.10:
+		_arcade_target_syms = [4, 4, 4] # 888 x25!
+	elif roll < 0.18:
+		_arcade_target_syms = [5, 5, 5] # Tiger x15!
+	elif roll < 0.28:
+		var sym: int = randi() % 4
+		_arcade_target_syms = [sym, sym, sym] # Triple x8!
+	elif roll < 0.62:
+		var sym: int = randi() % SLOT_SYMBOLS.size()
+		var other: int = (sym + 1 + randi() % (SLOT_SYMBOLS.size() - 1)) % SLOT_SYMBOLS.size()
+		_arcade_target_syms = [sym, sym, other]
+		_arcade_target_syms.shuffle()
+	else:
+		var a: int = randi() % SLOT_SYMBOLS.size()
+		var b: int = (a + 1) % SLOT_SYMBOLS.size()
+		var c: int = (a + 2) % SLOT_SYMBOLS.size()
+		_arcade_target_syms = [a, b, c]
+
+	ui_sound_requested.emit("slot_pull", 0.95)
+	arcade_spin_triggered.emit()
+
+func _finish_arcade_spin() -> void:
+	_arcade_spinning = false
+	_arcade_spin10_btn.disabled = false
+	_arcade_spin50_btn.disabled = false
+	for i in range(3):
+		_arcade_reel_lbls[i].text = SLOT_SYMBOLS[_arcade_target_syms[i]]
+
+	var a: int = _arcade_target_syms[0]
+	var b: int = _arcade_target_syms[1]
+	var c: int = _arcade_target_syms[2]
+	var mult: float = 0.0
+	var msg: String = "Мимо! Попробуй ещё раз!"
+	if a == b and b == c:
+		if a == 6:
+			mult = 50.0; msg = "🔥🔥 ДЖЕКПОТ 7-7-7!! +$%.2f! 🔥🔥"
+		elif a == 4:
+			mult = 25.0; msg = "🎱 МЕГА-ВЫИГРЫШ 8-8-8!! +$%.2f!"
+		elif a == 5:
+			mult = 15.0; msg = "🐯 ТИГРОВЫЙ КУШ!! +$%.2f!"
+		else:
+			mult = 8.0; msg = "✨ ТРИ В РЯД!! +$%.2f!"
+	elif a == b or b == c or a == c:
+		mult = 2.0; msg = "Пара совпала! +$%.2f!"
+
+	if mult > 0.0:
+		var win_amt: float = _arcade_bet * mult
+		add_phone_balance(win_amt)
+		_refresh_arcade_balance()
+		_arcade_result_lbl.text = msg % win_amt
+		_arcade_result_lbl.add_theme_color_override("font_color", COL_GOLD)
+		ui_sound_requested.emit("slot_win", 1.0)
+		if mult >= 15.0:
+			show_toast("🎰 ДЖЕКПОТ В ИГРОВОМ АВТОМАТЕ!", "Выигрыш +$%.2f зачислен на баланс!" % win_amt, false, 3.8)
+	else:
+		_arcade_result_lbl.text = msg
+		_arcade_result_lbl.add_theme_color_override("font_color", COL_TEXT_SEC)
+		ui_sound_requested.emit("foul", 0.45)
+
+func update_toilet_hud(show_wc: bool, relief_pct: float, acc_pct: int) -> void:
+	if _toilet_panel == null:
+		return
+	_toilet_panel.visible = show_wc
+	if show_wc:
+		_toilet_bar.value = clampf(relief_pct, 0.0, 100.0)
+		_toilet_lbl.text = "WC • Облегчение: %d%%  •  Меткость в мишень: %d%%" % [int(round(relief_pct)), acc_pct]
 
 func toggle_phone() -> void:
 	if _phone_overlay:
+		if is_arcade_open():
+			show_arcade(false)
 		_phone_overlay.toggle_phone()
 
 func set_phone_open(open: bool) -> void:
@@ -1834,9 +2117,10 @@ func is_phone_open() -> bool:
 func add_phone_balance(amount: float) -> void:
 	if _phone_overlay:
 		_phone_overlay.add_balance(amount)
+	_refresh_arcade_balance()
 
 func is_any_modal_open() -> bool:
-	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible or is_phone_open()
+	return _menu_overlay.visible or _lan_overlay.visible or _pause_overlay.visible or _rules_overlay.visible or _upgrades_overlay.visible or _decision_overlay.visible or _gameover_overlay.visible or is_phone_open() or is_arcade_open()
 
 func show_toast(title: String, subtitle: String, is_foul: bool = false, duration: float = 3.0) -> void:
 	_toast_title.text = title

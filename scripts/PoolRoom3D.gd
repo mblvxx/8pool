@@ -11,11 +11,26 @@ const ROOM_HALF_Z: float = 3.4
 const FLOOR_Y: float = -0.78
 const CEIL_Y: float = 2.45
 
+# Interactive club zones (used by Main.gd for walking & interaction)
+const ARCADE_POS: Vector2 = Vector2(2.15, -2.75)
+const WC_DOOR_HALF_Z: float = 0.62
+const WC_DOOR_WALK_Z: float = 0.46
+const WC_MAX_X: float = 6.85
+const WC_HALF_Z: float = 1.85
+const URINAL_CENTERS: Array[Vector3] = [
+	Vector3(6.52, -0.04, -0.55),
+	Vector3(6.52, -0.04, 0.55),
+]
+
 var _wood_dark: StandardMaterial3D
 var _wood_mid: StandardMaterial3D
 var _brass_mat: StandardMaterial3D
 var _wall_upper: StandardMaterial3D
 var _ceil_mat: StandardMaterial3D
+var _slot_lever_pivot: Node3D
+var _slot_lever_anim: float = 0.0
+var _slot_reels: Array[MeshInstance3D] = []
+var _slot_reel_spin_t: float = 0.0
 
 func _ready() -> void:
 	_init_materials()
@@ -26,6 +41,23 @@ func _ready() -> void:
 	_build_scoreboard_and_art()
 	_build_wall_sconces()
 	_build_corner_furniture()
+	_build_arcade_slot_machine()
+	_build_restroom_wc()
+
+func _process(delta: float) -> void:
+	if _slot_lever_anim > 0.0 and _slot_lever_pivot != null:
+		_slot_lever_anim = maxf(0.0, _slot_lever_anim - delta)
+		var p: float = 1.0 - (_slot_lever_anim / 0.55)
+		var pull: float = sin(p * PI)
+		_slot_lever_pivot.rotation_degrees.x = pull * 62.0
+	if _slot_reel_spin_t > 0.0:
+		_slot_reel_spin_t = maxf(0.0, _slot_reel_spin_t - delta)
+		for i in range(_slot_reels.size()):
+			_slot_reels[i].rotation.x += delta * (14.0 + float(i) * 3.5)
+
+func trigger_arcade_lever_spin(duration: float = 2.2) -> void:
+	_slot_lever_anim = 0.55
+	_slot_reel_spin_t = duration
 
 func _init_materials() -> void:
 	_wood_dark = StandardMaterial3D.new()
@@ -140,18 +172,53 @@ func _build_walls() -> void:
 	var wainscot_y: float = FLOOR_Y + wainscot_h * 0.5
 	var chair_rail_y: float = FLOOR_Y + wainscot_h
 
-	# 4 walls: Back (-Z), Front (+Z), Left (-X), Right (+X)
+	# 3 solid walls: Back (-Z), Front (+Z), Left (-X)
 	var wall_defs := [
 		{"pos": Vector3(0, mid_y, -ROOM_HALF_Z), "size": Vector3(ROOM_HALF_X * 2.0, wall_h, 0.16), "w_pos": Vector3(0, wainscot_y, -ROOM_HALF_Z + 0.09), "w_size": Vector3(ROOM_HALF_X * 2.0, wainscot_h, 0.04), "r_pos": Vector3(0, chair_rail_y, -ROOM_HALF_Z + 0.105), "r_size": Vector3(ROOM_HALF_X * 2.0, 0.055, 0.06)},
 		{"pos": Vector3(0, mid_y, ROOM_HALF_Z), "size": Vector3(ROOM_HALF_X * 2.0, wall_h, 0.16), "w_pos": Vector3(0, wainscot_y, ROOM_HALF_Z - 0.09), "w_size": Vector3(ROOM_HALF_X * 2.0, wainscot_h, 0.04), "r_pos": Vector3(0, chair_rail_y, ROOM_HALF_Z - 0.105), "r_size": Vector3(ROOM_HALF_X * 2.0, 0.055, 0.06)},
 		{"pos": Vector3(-ROOM_HALF_X, mid_y, 0), "size": Vector3(0.16, wall_h, ROOM_HALF_Z * 2.0), "w_pos": Vector3(-ROOM_HALF_X + 0.09, wainscot_y, 0), "w_size": Vector3(0.04, wainscot_h, ROOM_HALF_Z * 2.0), "r_pos": Vector3(-ROOM_HALF_X + 0.105, chair_rail_y, 0), "r_size": Vector3(0.06, 0.055, ROOM_HALF_Z * 2.0)},
-		{"pos": Vector3(ROOM_HALF_X, mid_y, 0), "size": Vector3(0.16, wall_h, ROOM_HALF_Z * 2.0), "w_pos": Vector3(ROOM_HALF_X - 0.09, wainscot_y, 0), "w_size": Vector3(0.04, wainscot_h, ROOM_HALF_Z * 2.0), "r_pos": Vector3(ROOM_HALF_X - 0.105, chair_rail_y, 0), "r_size": Vector3(0.06, 0.055, ROOM_HALF_Z * 2.0)},
 	]
 
 	for wd in wall_defs:
 		_add_box(wd["pos"], wd["size"], _wall_upper)
 		_add_box(wd["w_pos"], wd["w_size"], _wood_dark)
 		_add_box(wd["r_pos"], wd["r_size"], _wood_mid)
+
+	# Right wall (+X) split cleanly around the open WC / Restroom doorway (z in [-0.62, +0.62])
+	var side_len: float = ROOM_HALF_Z - WC_DOOR_HALF_Z
+	var side_center: float = WC_DOOR_HALF_Z + side_len * 0.5
+	for sz in [-1.0, 1.0]:
+		var zc: float = sz * side_center
+		_add_box(Vector3(ROOM_HALF_X, mid_y, zc), Vector3(0.16, wall_h, side_len), _wall_upper)
+		_add_box(Vector3(ROOM_HALF_X - 0.09, wainscot_y, zc), Vector3(0.04, wainscot_h, side_len), _wood_dark)
+		_add_box(Vector3(ROOM_HALF_X - 0.105, chair_rail_y, zc), Vector3(0.06, 0.055, side_len), _wood_mid)
+
+	# Top lintel above WC doorway (door height = 2.18m from floor)
+	var door_top_y: float = FLOOR_Y + 2.18
+	var lintel_h: float = CEIL_Y - door_top_y
+	_add_box(Vector3(ROOM_HALF_X, door_top_y + lintel_h * 0.5, 0.0), Vector3(0.16, lintel_h, WC_DOOR_HALF_Z * 2.0), _wall_upper)
+
+	# Wooden doorframe jambs + header + glowing neon WC sign!
+	_add_box(Vector3(ROOM_HALF_X, FLOOR_Y + 1.09, -WC_DOOR_HALF_Z), Vector3(0.22, 2.18, 0.08), _wood_mid)
+	_add_box(Vector3(ROOM_HALF_X, FLOOR_Y + 1.09, WC_DOOR_HALF_Z), Vector3(0.22, 2.18, 0.08), _wood_mid)
+	_add_box(Vector3(ROOM_HALF_X, door_top_y, 0.0), Vector3(0.22, 0.09, WC_DOOR_HALF_Z * 2.0 + 0.08), _wood_mid)
+
+	var wc_sign_bg := StandardMaterial3D.new()
+	wc_sign_bg.albedo_color = Color(0.04, 0.08, 0.12)
+	wc_sign_bg.emission_enabled = true
+	wc_sign_bg.emission = Color(0.08, 0.45, 0.72)
+	wc_sign_bg.emission_energy_multiplier = 0.85
+	_add_box(Vector3(ROOM_HALF_X - 0.11, door_top_y + 0.28, 0.0), Vector3(0.05, 0.30, 0.86), wc_sign_bg)
+
+	var wc_lbl := Label3D.new()
+	wc_lbl.text = "WC  •  ТУАЛЕТ"
+	wc_lbl.font_size = 46
+	wc_lbl.pixel_size = 0.0022
+	wc_lbl.modulate = Color(0.32, 0.94, 1.0)
+	wc_lbl.outline_size = 8
+	wc_lbl.position = Vector3(ROOM_HALF_X - 0.15, door_top_y + 0.28, 0.0)
+	wc_lbl.rotation_degrees.y = -90.0
+	add_child(wc_lbl)
 
 func _build_chandelier() -> void:
 	# Iconic 3-shade emerald/brass billiard table hanging lamp above the table
@@ -295,8 +362,8 @@ func _build_scoreboard_and_art() -> void:
 	sign_lbl.position = Vector3(0.65, 0.96, z_wall + 0.045)
 	add_child(sign_lbl)
 
-	# Framed vintage art panels on left & right walls
-	for sx in [-1.0, 1.0]:
+	# Framed vintage art panel on left wall (-X); right wall now leads into WC!
+	for sx in [-1.0]:
 		var wx: float = sx * (ROOM_HALF_X - 0.13)
 		var rot_y: float = 90.0 if sx < 0.0 else -90.0
 		var frame := MeshInstance3D.new()
@@ -444,3 +511,314 @@ func _add_box(pos: Vector3, sz: Vector3, mat: Material) -> void:
 	mi.position = pos
 	mi.material_override = mat
 	add_child(mi)
+
+# ==============================================================================
+# 3D NEON ARCADE SLOT MACHINE ("LUCKY 8 SLOTS") RIGHT NEXT TO THE TABLE!
+# ==============================================================================
+
+func _build_arcade_slot_machine() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(ARCADE_POS.x, FLOOR_Y, ARCADE_POS.y - 0.15)
+	add_child(root)
+
+	var mat_cab := StandardMaterial3D.new()
+	mat_cab.albedo_color = Color(0.10, 0.05, 0.16)
+	mat_cab.roughness = 0.24
+	mat_cab.metallic = 0.35
+	mat_cab.clearcoat_enabled = true
+
+	var mat_gold := StandardMaterial3D.new()
+	mat_gold.albedo_color = Color(0.96, 0.78, 0.24)
+	mat_gold.metallic = 0.90
+	mat_gold.roughness = 0.20
+
+	var mat_neon_pink := StandardMaterial3D.new()
+	mat_neon_pink.albedo_color = Color(1.0, 0.22, 0.72)
+	mat_neon_pink.emission_enabled = true
+	mat_neon_pink.emission = Color(1.0, 0.20, 0.68)
+	mat_neon_pink.emission_energy_multiplier = 3.2
+
+	var mat_neon_cyan := StandardMaterial3D.new()
+	mat_neon_cyan.albedo_color = Color(0.18, 0.92, 1.0)
+	mat_neon_cyan.emission_enabled = true
+	mat_neon_cyan.emission = Color(0.18, 0.92, 1.0)
+	mat_neon_cyan.emission_energy_multiplier = 2.8
+
+	var mat_screen := StandardMaterial3D.new()
+	mat_screen.albedo_color = Color(0.04, 0.04, 0.07)
+	mat_screen.roughness = 0.08
+	mat_screen.clearcoat_enabled = true
+
+	var mat_red := StandardMaterial3D.new()
+	mat_red.albedo_color = Color(0.96, 0.16, 0.16)
+	mat_red.emission_enabled = true
+	mat_red.emission = Color(0.95, 0.14, 0.14)
+	mat_red.emission_energy_multiplier = 1.6
+
+	# Main cabinet pedestal & body
+	_add_child_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.76, 0.88, 0.56), mat_cab)
+	_add_child_box(root, Vector3(0.0, 1.24, -0.05), Vector3(0.74, 0.76, 0.46), mat_cab)
+	# Illuminated top marquee crown
+	_add_child_box(root, Vector3(0.0, 1.72, -0.03), Vector3(0.78, 0.24, 0.50), mat_gold)
+	_add_child_box(root, Vector3(0.0, 1.72, 0.225), Vector3(0.70, 0.18, 0.02), mat_neon_pink)
+
+	# Side vertical neon accent tubes
+	for sx in [-0.38, 0.38]:
+		_add_child_box(root, Vector3(sx, 1.22, 0.19), Vector3(0.028, 0.82, 0.028), mat_neon_cyan)
+
+	# Control deck shelf + glowing spin buttons + coin tray
+	_add_child_box(root, Vector3(0.0, 0.88, 0.22), Vector3(0.74, 0.08, 0.28), mat_gold)
+	_add_child_box(root, Vector3(-0.18, 0.93, 0.25), Vector3(0.11, 0.03, 0.08), mat_neon_cyan)
+	_add_child_box(root, Vector3(0.0, 0.93, 0.25), Vector3(0.11, 0.03, 0.08), mat_gold)
+	_add_child_box(root, Vector3(0.18, 0.93, 0.25), Vector3(0.14, 0.035, 0.09), mat_red)
+	_add_child_box(root, Vector3(0.0, 0.22, 0.28), Vector3(0.46, 0.12, 0.12), mat_gold)
+
+	# Recessed reel screen frame + 3 spinning 3D slot drums!
+	_add_child_box(root, Vector3(0.0, 1.26, 0.18), Vector3(0.60, 0.44, 0.03), mat_screen)
+	var drum_mat := StandardMaterial3D.new()
+	drum_mat.albedo_color = Color(0.98, 0.96, 0.88)
+	drum_mat.emission_enabled = true
+	drum_mat.emission = Color(1.0, 0.92, 0.70)
+	drum_mat.emission_energy_multiplier = 0.65
+	_slot_reels.clear()
+	for rx in [-0.17, 0.0, 0.17]:
+		var drum := MeshInstance3D.new()
+		var dc := CylinderMesh.new()
+		dc.top_radius = 0.11
+		dc.bottom_radius = 0.11
+		dc.height = 0.13
+		dc.radial_segments = 16
+		drum.mesh = dc
+		drum.rotation_degrees.z = 90.0
+		drum.position = Vector3(rx, 1.26, 0.13)
+		drum.material_override = drum_mat
+		root.add_child(drum)
+		_slot_reels.append(drum)
+
+	# Marquee & Screen Labels
+	var m_lbl := Label3D.new()
+	m_lbl.text = "LUCKY 8 SLOTS"
+	m_lbl.font_size = 44
+	m_lbl.pixel_size = 0.0020
+	m_lbl.modulate = Color(1.0, 0.98, 0.80)
+	m_lbl.outline_size = 8
+	m_lbl.position = Vector3(0.0, 1.72, 0.245)
+	root.add_child(m_lbl)
+
+	var s_lbl := Label3D.new()
+	s_lbl.text = "7  •  8  •  7"
+	s_lbl.font_size = 52
+	s_lbl.pixel_size = 0.0022
+	s_lbl.modulate = Color(1.0, 0.82, 0.18)
+	s_lbl.outline_size = 8
+	s_lbl.position = Vector3(0.0, 1.26, 0.255)
+	root.add_child(s_lbl)
+
+	var hint_lbl := Label3D.new()
+	hint_lbl.text = "[E] ИГРАТЬ ($10)"
+	hint_lbl.font_size = 32
+	hint_lbl.pixel_size = 0.0020
+	hint_lbl.modulate = Color(0.28, 0.98, 0.64)
+	hint_lbl.outline_size = 6
+	hint_lbl.position = Vector3(0.0, 1.03, 0.26)
+	root.add_child(hint_lbl)
+
+	# Pull Lever Arm on right side!
+	_slot_lever_pivot = Node3D.new()
+	_slot_lever_pivot.position = Vector3(0.41, 1.02, 0.04)
+	root.add_child(_slot_lever_pivot)
+
+	var rod := MeshInstance3D.new()
+	var rc := CylinderMesh.new()
+	rc.top_radius = 0.014
+	rc.bottom_radius = 0.014
+	rc.height = 0.44
+	rod.mesh = rc
+	rod.position = Vector3(0.04, 0.20, 0.0)
+	rod.material_override = mat_gold
+	_slot_lever_pivot.add_child(rod)
+
+	var knob := MeshInstance3D.new()
+	var ks := SphereMesh.new()
+	ks.radius = 0.042
+	ks.height = 0.084
+	knob.mesh = ks
+	knob.position = Vector3(0.04, 0.43, 0.0)
+	knob.material_override = mat_red
+	_slot_lever_pivot.add_child(knob)
+
+	var arc_light := OmniLight3D.new()
+	arc_light.position = Vector3(0.0, 1.42, 0.55)
+	arc_light.light_color = Color(1.0, 0.42, 0.82)
+	arc_light.light_energy = 1.15
+	arc_light.omni_range = 3.2
+	root.add_child(arc_light)
+
+# ==============================================================================
+# WALK-IN 3D RESTROOM ("WC / ТУАЛЕТ") WITH PORCELAIN URINALS & TARGETS!
+# ==============================================================================
+
+func _create_tile_texture(col_a: Color, col_b: Color, grout: Color, cells: int = 8) -> ImageTexture:
+	var sz: int = 256
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var step: int = sz / cells
+	for y in range(sz):
+		var cy: int = y / step
+		var ly: int = y % step
+		for x in range(sz):
+			var cx: int = x / step
+			var lx: int = x % step
+			if lx <= 1 or ly <= 1:
+				img.set_pixel(x, y, grout)
+			else:
+				img.set_pixel(x, y, col_a if ((cx + cy) % 2 == 0) else col_b)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _build_restroom_wc() -> void:
+	var wc_len_x: float = WC_MAX_X - ROOM_HALF_X
+	var wc_cx: float = ROOM_HALF_X + wc_len_x * 0.5
+	var wc_w_z: float = WC_HALF_Z * 2.0
+	var wall_h: float = CEIL_Y - FLOOR_Y
+	var mid_y: float = FLOOR_Y + wall_h * 0.5
+
+	# Checkered porcelain tile floor
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_texture = _create_tile_texture(Color(0.84, 0.86, 0.88), Color(0.18, 0.21, 0.25), Color(0.45, 0.48, 0.52), 8)
+	floor_mat.uv1_scale = Vector3(2.2, 2.8, 1.0)
+	floor_mat.roughness = 0.22
+	floor_mat.clearcoat_enabled = true
+
+	var wc_floor := MeshInstance3D.new()
+	var fm := PlaneMesh.new()
+	fm.size = Vector2(wc_len_x + 0.1, wc_w_z)
+	wc_floor.mesh = fm
+	wc_floor.position = Vector3(wc_cx, FLOOR_Y + 0.002, 0.0)
+	wc_floor.material_override = floor_mat
+	add_child(wc_floor)
+
+	# Glossy ceramic tiled walls
+	var wall_tile_mat := StandardMaterial3D.new()
+	wall_tile_mat.albedo_texture = _create_tile_texture(Color(0.86, 0.91, 0.92), Color(0.82, 0.88, 0.90), Color(0.62, 0.68, 0.70), 8)
+	wall_tile_mat.uv1_scale = Vector3(3.0, 2.4, 1.0)
+	wall_tile_mat.roughness = 0.24
+
+	# Far wall (+X), Left side wall (-Z), Right side wall (+Z), Ceiling
+	_add_box(Vector3(WC_MAX_X, mid_y, 0.0), Vector3(0.16, wall_h, wc_w_z + 0.16), wall_tile_mat)
+	_add_box(Vector3(wc_cx, mid_y, -WC_HALF_Z), Vector3(wc_len_x + 0.16, wall_h, 0.16), wall_tile_mat)
+	_add_box(Vector3(wc_cx, mid_y, WC_HALF_Z), Vector3(wc_len_x + 0.16, wall_h, 0.16), wall_tile_mat)
+
+	var wc_ceil_mat := StandardMaterial3D.new()
+	wc_ceil_mat.albedo_color = Color(0.88, 0.90, 0.92)
+	wc_ceil_mat.roughness = 0.85
+	_add_box(Vector3(wc_cx, CEIL_Y + 0.05, 0.0), Vector3(wc_len_x + 0.2, 0.10, wc_w_z + 0.2), wc_ceil_mat)
+
+	# Overhead crisp bathroom ceiling panel light
+	var lamp_mat := StandardMaterial3D.new()
+	lamp_mat.albedo_color = Color(0.95, 0.98, 1.0)
+	lamp_mat.emission_enabled = true
+	lamp_mat.emission = Color(0.92, 0.97, 1.0)
+	lamp_mat.emission_energy_multiplier = 3.2
+	_add_box(Vector3(wc_cx, CEIL_Y - 0.03, 0.0), Vector3(0.85, 0.04, 0.36), lamp_mat)
+
+	var wc_light := OmniLight3D.new()
+	wc_light.position = Vector3(wc_cx, CEIL_Y - 0.28, 0.0)
+	wc_light.light_color = Color(0.92, 0.97, 1.0)
+	wc_light.light_energy = 1.65
+	wc_light.omni_range = 5.5
+	add_child(wc_light)
+
+	# Porcelain, Chrome, Drain & Bullseye Target materials
+	var mat_porcelain := StandardMaterial3D.new()
+	mat_porcelain.albedo_color = Color(0.97, 0.98, 0.99)
+	mat_porcelain.roughness = 0.10
+	mat_porcelain.clearcoat_enabled = true
+	mat_porcelain.clearcoat = 1.0
+
+	var mat_chrome := StandardMaterial3D.new()
+	mat_chrome.albedo_color = Color(0.82, 0.86, 0.90)
+	mat_chrome.metallic = 0.94
+	mat_chrome.roughness = 0.14
+
+	var mat_drain := StandardMaterial3D.new()
+	mat_drain.albedo_color = Color(0.18, 0.22, 0.26)
+	mat_drain.metallic = 0.65
+	mat_drain.roughness = 0.35
+
+	var mat_target_red := StandardMaterial3D.new()
+	mat_target_red.albedo_color = Color(0.96, 0.20, 0.18)
+	mat_target_red.emission_enabled = true
+	mat_target_red.emission = Color(0.96, 0.20, 0.18)
+	mat_target_red.emission_energy_multiplier = 0.65
+
+	# Privacy divider between the two urinals
+	_add_box(Vector3(WC_MAX_X - 0.36, FLOOR_Y + 1.02, 0.0), Vector3(0.56, 1.12, 0.05), _wood_dark)
+
+	# Build 2 Gleaming Porcelain Urinals on the far wall (+X)
+	for u_center in URINAL_CENTERS:
+		var uz: float = u_center.z
+		var ux: float = WC_MAX_X - 0.12
+		# Back wall splash plate
+		_add_box(Vector3(ux, FLOOR_Y + 0.96, uz), Vector3(0.08, 0.68, 0.42), mat_porcelain)
+		# Curved bowl side wings & deep basin lip
+		_add_box(Vector3(ux - 0.14, FLOOR_Y + 0.88, uz - 0.18), Vector3(0.24, 0.52, 0.06), mat_porcelain)
+		_add_box(Vector3(ux - 0.14, FLOOR_Y + 0.88, uz + 0.18), Vector3(0.24, 0.52, 0.06), mat_porcelain)
+		_add_box(Vector3(ux - 0.16, FLOOR_Y + 0.64, uz), Vector3(0.32, 0.10, 0.42), mat_porcelain)
+		_add_box(Vector3(ux - 0.29, FLOOR_Y + 0.72, uz), Vector3(0.06, 0.16, 0.42), mat_porcelain)
+		# Dark drain grate + fun red bullseye target inside urinal!
+		_add_box(Vector3(ux - 0.14, FLOOR_Y + 0.695, uz), Vector3(0.12, 0.015, 0.12), mat_drain)
+		var targ := MeshInstance3D.new()
+		var tc := CylinderMesh.new()
+		tc.top_radius = 0.045
+		tc.bottom_radius = 0.045
+		tc.height = 0.012
+		targ.mesh = tc
+		targ.rotation_degrees.z = 90.0
+		targ.position = Vector3(ux - 0.05, FLOOR_Y + 0.82, uz)
+		targ.material_override = mat_target_red
+		add_child(targ)
+		# Chrome flush pipe & handle above urinal
+		var pipe := MeshInstance3D.new()
+		var pc := CylinderMesh.new()
+		pc.top_radius = 0.014
+		pc.bottom_radius = 0.014
+		pc.height = 0.34
+		pipe.mesh = pc
+		pipe.position = Vector3(ux - 0.05, FLOOR_Y + 1.44, uz)
+		pipe.material_override = mat_chrome
+		add_child(pipe)
+		_add_box(Vector3(ux - 0.06, FLOOR_Y + 1.56, uz), Vector3(0.09, 0.07, 0.09), mat_chrome)
+
+	var aim_sign := Label3D.new()
+	aim_sign.text = "ЦЕЛЬСЯ В МИШЕНЬ!\nЗажми [ЛКМ] или [P]"
+	aim_sign.font_size = 34
+	aim_sign.pixel_size = 0.0020
+	aim_sign.modulate = Color(0.14, 0.48, 0.72)
+	aim_sign.position = Vector3(WC_MAX_X - 0.10, FLOOR_Y + 1.88, 0.0)
+	aim_sign.rotation_degrees.y = -90.0
+	add_child(aim_sign)
+
+	# Porcelain Washbasin Sink + Chrome Faucet + Mirror on side wall (-Z)
+	var sink_x: float = ROOM_HALF_X + 1.25
+	var sink_z: float = -WC_HALF_Z + 0.28
+	_add_box(Vector3(sink_x, FLOOR_Y + 0.84, sink_z), Vector3(0.68, 0.14, 0.42), mat_porcelain)
+	_add_box(Vector3(sink_x, FLOOR_Y + 0.42, sink_z - 0.06), Vector3(0.20, 0.78, 0.20), mat_porcelain)
+	_add_box(Vector3(sink_x, FLOOR_Y + 0.96, sink_z - 0.12), Vector3(0.05, 0.14, 0.05), mat_chrome)
+	_add_box(Vector3(sink_x, FLOOR_Y + 1.01, sink_z - 0.04), Vector3(0.04, 0.04, 0.16), mat_chrome)
+
+	# Glossy Bathroom Mirror above sink
+	var mirror_mat := StandardMaterial3D.new()
+	mirror_mat.albedo_color = Color(0.76, 0.86, 0.92)
+	mirror_mat.metallic = 0.96
+	mirror_mat.roughness = 0.04
+	_add_box(Vector3(sink_x, FLOOR_Y + 1.48, -WC_HALF_Z + 0.10), Vector3(0.84, 0.68, 0.04), _wood_dark)
+	_add_box(Vector3(sink_x, FLOOR_Y + 1.48, -WC_HALF_Z + 0.125), Vector3(0.76, 0.60, 0.02), mirror_mat)
+
+func _add_child_box(parent: Node3D, pos: Vector3, sz: Vector3, mat: Material) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.material_override = mat
+	parent.add_child(mi)

@@ -9,6 +9,7 @@ extends Control
 signal sound_requested(event_type: String, intensity: float)
 signal phone_toggled(is_open: bool)
 signal rare_drop_unboxed(item_name: String, rarity_label: String, price: float, is_gold: bool)
+signal dating_match_found(person_name: String, tagline: String)
 
 # Authentic CS:GO Rarity Tiers
 enum Rarity { MIL_SPEC = 0, RESTRICTED = 1, CLASSIFIED = 2, COVERT = 3, GOLD = 4 }
@@ -233,6 +234,79 @@ class CaseReelControl extends Control:
 
 
 # ==============================================================================
+# INNER STYLIZED DATING PROFILE AVATAR WIDGET ("POOLMATCH.CLUB")
+# ==============================================================================
+
+class DatingAvatarWidget extends Control:
+	var bg_col: Color = Color(0.28, 0.12, 0.36)
+	var hair_col: Color = Color(0.14, 0.08, 0.05)
+	var skin_col: Color = Color(0.95, 0.80, 0.68)
+	var outfit_col: Color = Color(0.92, 0.24, 0.48)
+	var has_glasses: bool = false
+	var long_hair: bool = true
+	var badge_text: String = "В сети"
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(296, 134)
+		clip_contents = true
+
+	func set_profile(p: Dictionary) -> void:
+		bg_col = p.get("bg", Color(0.22, 0.12, 0.36))
+		hair_col = p.get("hair", Color(0.15, 0.08, 0.05))
+		skin_col = p.get("skin", Color(0.95, 0.80, 0.68))
+		outfit_col = p.get("outfit", Color(0.92, 0.24, 0.48))
+		has_glasses = bool(p.get("glasses", false))
+		long_hair = bool(p.get("long_hair", true))
+		badge_text = str(p.get("online", "В сети"))
+		queue_redraw()
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		var cx: float = w * 0.5
+		# Vibrant club neon portrait backdrop
+		draw_rect(Rect2(0, 0, w, h), bg_col, true)
+		draw_circle(Vector2(cx - 75.0, 26.0), 66.0, Color(bg_col.lightened(0.32).r, bg_col.lightened(0.32).g, bg_col.lightened(0.32).b, 0.26))
+		draw_circle(Vector2(cx + 85.0, h - 18.0), 72.0, Color(outfit_col.r, outfit_col.g, outfit_col.b, 0.22))
+
+		# Back hair volume if long hair
+		if long_hair:
+			draw_circle(Vector2(cx, 66.0), 40.0, hair_col)
+			draw_rect(Rect2(cx - 38.0, 62.0, 76.0, 56.0), hair_col, true)
+
+		# Shoulders / stylized outfit
+		draw_circle(Vector2(cx, h + 22.0), 64.0, outfit_col)
+		# Neck
+		draw_rect(Rect2(cx - 10.0, 82.0, 20.0, 26.0), skin_col.darkened(0.06), true)
+		# Face
+		draw_circle(Vector2(cx, 58.0), 30.0, skin_col)
+		# Top hair / bangs
+		draw_arc(Vector2(cx, 52.0), 31.0, PI * 1.05, PI * 1.95, 24, hair_col, 14.0, true)
+		if not long_hair:
+			draw_circle(Vector2(cx - 12.0, 32.0), 16.0, hair_col)
+			draw_circle(Vector2(cx + 10.0, 33.0), 15.0, hair_col)
+
+		# Eyes & warm smile
+		for sx in [-1.0, 1.0]:
+			draw_circle(Vector2(cx + sx * 11.0, 56.0), 4.0, Color(0.98, 0.98, 0.99))
+			draw_circle(Vector2(cx + sx * 11.0, 56.0), 2.3, Color(0.14, 0.16, 0.20))
+			if has_glasses:
+				draw_rect(Rect2(cx + sx * 11.0 - 8.5, 50.5, 17.0, 11.0), Color(0.10, 0.12, 0.16, 0.80), false, 2.0)
+		if has_glasses:
+			draw_line(Vector2(cx - 2.5, 55.5), Vector2(cx + 2.5, 55.5), Color(0.10, 0.12, 0.16), 2.0)
+		# Rosy cheeks & smile
+		draw_circle(Vector2(cx - 16.0, 64.0), 5.0, Color(1.0, 0.45, 0.55, 0.28))
+		draw_circle(Vector2(cx + 16.0, 64.0), 5.0, Color(1.0, 0.45, 0.55, 0.28))
+		draw_arc(Vector2(cx, 66.0), 9.0, 0.25, PI - 0.25, 14, Color(0.75, 0.22, 0.30), 2.2, true)
+
+		# Subtle "Online" pill badge top-left
+		draw_rect(Rect2(10, 10, 74, 20), Color(0.04, 0.06, 0.09, 0.72), true)
+		draw_circle(Vector2(20, 20), 4.0, Color(0.24, 0.96, 0.52))
+		# Crisp outer border
+		draw_rect(Rect2(0.5, 0.5, w - 1.0, h - 1.0), Color(1, 1, 1, 0.16), false, 1.0)
+
+
+# ==============================================================================
 # SMARTPHONE UI STATE & DATA
 # ==============================================================================
 
@@ -246,11 +320,27 @@ var _font_reg: SystemFont
 
 var _clock_lbl: Label
 var _balance_lbl: Label
+var _app_title_lbl: Label
 var _tab_cases_btn: Button
 var _tab_inv_btn: Button
+var _tab_net_btn: Button
+var _tab_matches_btn: Button
 var _cases_view: VBoxContainer
 var _inv_view: VBoxContainer
+var _net_view: VBoxContainer
+var _matches_view: VBoxContainer
 var _case_btns: Array[Button] = []
+
+# ClubNet Dating App UI refs
+var _dating_avatar: DatingAvatarWidget
+var _dating_name_lbl: Label
+var _dating_dist_lbl: Label
+var _dating_bio_lbl: Label
+var _dating_status_lbl: Label
+var _matches_list_vbox: VBoxContainer
+var _dating_profiles: Array[Dictionary] = []
+var _dating_idx: int = 0
+var _matches: Array[Dictionary] = []
 var _case_desc_lbl: Label
 var _reel: CaseReelControl
 var _spin_btn: Button
@@ -276,6 +366,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_init_fonts()
 	_init_case_catalog()
+	_init_dating_profiles()
 	_build_phone()
 	visible = false
 
@@ -487,10 +578,10 @@ func _build_phone() -> void:
 	app_v.add_theme_constant_override("separation", 0)
 	hdr_h.add_child(app_v)
 
-	var app_title := Label.new()
-	app_title.text = "CS:GO CASES"
-	_style_lbl(app_title, 13, Color(1.0, 0.80, 0.24), true)
-	app_v.add_child(app_title)
+	_app_title_lbl = Label.new()
+	_app_title_lbl.text = "CLUB OS • КЕЙСЫ"
+	_style_lbl(_app_title_lbl, 12, Color(1.0, 0.80, 0.24), true)
+	app_v.add_child(_app_title_lbl)
 
 	_balance_lbl = Label.new()
 	_balance_lbl.text = "$250.00"
@@ -516,26 +607,42 @@ func _build_phone() -> void:
 	close_btn.pressed.connect(func(): set_phone_open(false))
 	hdr_h.add_child(close_btn)
 
-	# 3. Navigation Tabs (Кейсы / Инвентарь)
+	# 3. Navigation Tabs (Кейсы / Инвентарь / Интернет / Мэтчи)
 	var tabs_h := HBoxContainer.new()
-	tabs_h.add_theme_constant_override("separation", 6)
+	tabs_h.add_theme_constant_override("separation", 4)
 	root_v.add_child(tabs_h)
 
 	_tab_cases_btn = Button.new()
-	_tab_cases_btn.text = "КЕЙСЫ"
+	_tab_cases_btn.text = "Кейсы"
 	_tab_cases_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tab_cases_btn.custom_minimum_size = Vector2(0, 28)
-	_tab_cases_btn.add_theme_font_size_override("font_size", 11)
+	_tab_cases_btn.add_theme_font_size_override("font_size", 10)
 	_tab_cases_btn.pressed.connect(func(): _switch_tab(0))
 	tabs_h.add_child(_tab_cases_btn)
 
 	_tab_inv_btn = Button.new()
-	_tab_inv_btn.text = "ИНВЕНТАРЬ (0)"
+	_tab_inv_btn.text = "Инв (0)"
 	_tab_inv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tab_inv_btn.custom_minimum_size = Vector2(0, 28)
-	_tab_inv_btn.add_theme_font_size_override("font_size", 11)
+	_tab_inv_btn.add_theme_font_size_override("font_size", 10)
 	_tab_inv_btn.pressed.connect(func(): _switch_tab(1))
 	tabs_h.add_child(_tab_inv_btn)
+
+	_tab_net_btn = Button.new()
+	_tab_net_btn.text = "Сайт ♥"
+	_tab_net_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_net_btn.custom_minimum_size = Vector2(0, 28)
+	_tab_net_btn.add_theme_font_size_override("font_size", 10)
+	_tab_net_btn.pressed.connect(func(): _switch_tab(2))
+	tabs_h.add_child(_tab_net_btn)
+
+	_tab_matches_btn = Button.new()
+	_tab_matches_btn.text = "Мэтчи (0)"
+	_tab_matches_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_matches_btn.custom_minimum_size = Vector2(0, 28)
+	_tab_matches_btn.add_theme_font_size_override("font_size", 10)
+	_tab_matches_btn.pressed.connect(func(): _switch_tab(3))
+	tabs_h.add_child(_tab_matches_btn)
 
 	# ==============================================================
 	# TAB 0: CASES & ROULETTE VIEW
@@ -669,6 +776,119 @@ func _build_phone() -> void:
 	_inv_list_vbox.add_theme_constant_override("separation", 5)
 	inv_scroll.add_child(_inv_list_vbox)
 
+	# ==============================================================
+	# TAB 2: CLUBNET INTERNET BROWSER -> "POOLMATCH.CLUB" DATING SITE
+	# ==============================================================
+	_net_view = VBoxContainer.new()
+	_net_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_net_view.add_theme_constant_override("separation", 6)
+	_net_view.visible = false
+	root_v.add_child(_net_view)
+
+	# Browser URL Bar
+	var url_bar := PanelContainer.new()
+	url_bar.add_theme_stylebox_override("panel", _make_box(Color(0.04, 0.06, 0.10, 1.0), Color(0.95, 0.30, 0.58, 0.45), 14, 1, 10, 4))
+	_net_view.add_child(url_bar)
+
+	var url_lbl := Label.new()
+	url_lbl.text = "🔒  https://poolmatch.club  •  Знакомства"
+	url_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_lbl(url_lbl, 10, Color(0.96, 0.62, 0.80), false, true)
+	url_bar.add_child(url_lbl)
+
+	# Dating Profile Card
+	var pcard := PanelContainer.new()
+	pcard.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pcard.add_theme_stylebox_override("panel", _make_box(Color(0.09, 0.10, 0.16, 0.98), Color(0.96, 0.32, 0.58, 0.40), 12, 1, 8, 8))
+	_net_view.add_child(pcard)
+
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 5)
+	pcard.add_child(pv)
+
+	_dating_avatar = DatingAvatarWidget.new()
+	pv.add_child(_dating_avatar)
+
+	_dating_name_lbl = Label.new()
+	_dating_name_lbl.text = "Алина, 22"
+	_style_lbl(_dating_name_lbl, 15, Color(0.98, 0.96, 1.0), true)
+	pv.add_child(_dating_name_lbl)
+
+	_dating_dist_lbl = Label.new()
+	_dating_dist_lbl.text = "В этом бильярдном клубе • 12 м"
+	_style_lbl(_dating_dist_lbl, 10, Color(0.45, 0.92, 0.68), false, true)
+	pv.add_child(_dating_dist_lbl)
+
+	_dating_bio_lbl = Label.new()
+	_dating_bio_lbl.text = ""
+	_dating_bio_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_dating_bio_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_style_lbl(_dating_bio_lbl, 11, Color(0.84, 0.88, 0.94))
+	pv.add_child(_dating_bio_lbl)
+
+	_dating_status_lbl = Label.new()
+	_dating_status_lbl.text = "Свайпай анкеты и лови мэтчи!"
+	_dating_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_dating_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_style_lbl(_dating_status_lbl, 11, Color(1.0, 0.78, 0.34), true)
+	_net_view.add_child(_dating_status_lbl)
+
+	# Swipe Action Buttons (Dislike / Superlike / Like)
+	var swipe_h := HBoxContainer.new()
+	swipe_h.add_theme_constant_override("separation", 6)
+	_net_view.add_child(swipe_h)
+
+	var pass_btn := Button.new()
+	pass_btn.text = "✕ Мимо"
+	pass_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pass_btn.custom_minimum_size = Vector2(0, 36)
+	pass_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(pass_btn, Color(0.28, 0.10, 0.14, 0.96), Color(0.96, 0.30, 0.34), 9)
+	pass_btn.pressed.connect(func(): _on_dating_swipe(false, false))
+	swipe_h.add_child(pass_btn)
+
+	var super_btn := Button.new()
+	super_btn.text = "★ $10"
+	super_btn.custom_minimum_size = Vector2(72, 36)
+	super_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(super_btn, Color(0.14, 0.28, 0.56, 0.98), Color(0.32, 0.84, 1.0), 9)
+	super_btn.pressed.connect(func(): _on_dating_swipe(true, true))
+	swipe_h.add_child(super_btn)
+
+	var like_btn := Button.new()
+	like_btn.text = "♥ Лайк"
+	like_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	like_btn.custom_minimum_size = Vector2(0, 36)
+	like_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(like_btn, Color(0.62, 0.14, 0.36, 0.98), Color(1.0, 0.42, 0.70), 9)
+	like_btn.pressed.connect(func(): _on_dating_swipe(true, false))
+	swipe_h.add_child(like_btn)
+
+	# ==============================================================
+	# TAB 3: MATCHES & QUICK CHAT VIEW
+	# ==============================================================
+	_matches_view = VBoxContainer.new()
+	_matches_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_matches_view.add_theme_constant_override("separation", 6)
+	_matches_view.visible = false
+	root_v.add_child(_matches_view)
+
+	var m_hdr := Label.new()
+	m_hdr.text = "Твои мэтчи в PoolMatch (нажми, чтобы написать):"
+	m_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_lbl(m_hdr, 10, Color(0.96, 0.62, 0.80), false, true)
+	_matches_view.add_child(m_hdr)
+
+	var m_scroll := ScrollContainer.new()
+	m_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	m_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_matches_view.add_child(m_scroll)
+
+	_matches_list_vbox = VBoxContainer.new()
+	_matches_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_matches_list_vbox.add_theme_constant_override("separation", 6)
+	m_scroll.add_child(_matches_list_vbox)
+
 	# Bottom Home Gesture Indicator Bar + Hint
 	var home_c := CenterContainer.new()
 	root_v.add_child(home_c)
@@ -679,13 +899,14 @@ func _build_phone() -> void:
 	home_c.add_child(home_bar)
 
 	var foot_hint := Label.new()
-	foot_hint.text = "[↑] Убрать телефон"
+	foot_hint.text = "[M] Убрать телефон"
 	foot_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_style_lbl(foot_hint, 9, Color(0.55, 0.62, 0.70))
 	root_v.add_child(foot_hint)
 
 	_switch_tab(0)
 	_select_case(0)
+	_refresh_dating_card()
 	_refresh_balance_ui()
 
 # ==============================================================================
@@ -728,6 +949,16 @@ func add_balance(amount: float) -> void:
 	_balance = maxf(0.0, _balance + amount)
 	_refresh_balance_ui()
 
+func get_balance() -> float:
+	return _balance
+
+func spend_balance(amount: float) -> bool:
+	if _balance < amount:
+		return false
+	_balance = maxf(0.0, _balance - amount)
+	_refresh_balance_ui()
+	return true
+
 # ==============================================================================
 # CASE ROULETTE & INVENTORY LOGIC
 # ==============================================================================
@@ -735,8 +966,22 @@ func add_balance(amount: float) -> void:
 func _switch_tab(idx: int) -> void:
 	_cases_view.visible = (idx == 0)
 	_inv_view.visible = (idx == 1)
-	_style_btn(_tab_cases_btn, Color(0.18, 0.28, 0.44, 0.98) if idx == 0 else Color(0.09, 0.11, 0.16, 0.90), Color(1.0, 0.82, 0.24), 7)
-	_style_btn(_tab_inv_btn, Color(0.18, 0.28, 0.44, 0.98) if idx == 1 else Color(0.09, 0.11, 0.16, 0.90), Color(0.32, 0.94, 0.56), 7)
+	_net_view.visible = (idx == 2)
+	_matches_view.visible = (idx == 3)
+	_style_btn(_tab_cases_btn, Color(0.24, 0.30, 0.46, 0.98) if idx == 0 else Color(0.09, 0.11, 0.16, 0.90), Color(1.0, 0.82, 0.24), 7, 4, 4)
+	_style_btn(_tab_inv_btn, Color(0.16, 0.34, 0.28, 0.98) if idx == 1 else Color(0.09, 0.11, 0.16, 0.90), Color(0.32, 0.94, 0.56), 7, 4, 4)
+	_style_btn(_tab_net_btn, Color(0.46, 0.14, 0.32, 0.98) if idx == 2 else Color(0.09, 0.11, 0.16, 0.90), Color(1.0, 0.42, 0.70), 7, 4, 4)
+	_style_btn(_tab_matches_btn, Color(0.42, 0.16, 0.28, 0.98) if idx == 3 else Color(0.09, 0.11, 0.16, 0.90), Color(1.0, 0.42, 0.70), 7, 4, 4)
+	if _app_title_lbl:
+		match idx:
+			0: _app_title_lbl.text = "CLUB OS • CS:GO КЕЙСЫ"
+			1: _app_title_lbl.text = "CLUB OS • ИНВЕНТАРЬ"
+			2: _app_title_lbl.text = "CLUBNET • POOLMATCH"
+			_: _app_title_lbl.text = "POOLMATCH • МЭТЧИ"
+	if idx == 1:
+		_rebuild_inventory_list()
+	elif idx == 3:
+		_rebuild_matches_list()
 	if idx == 1:
 		_rebuild_inventory_list()
 
@@ -901,7 +1146,9 @@ func _refresh_balance_ui() -> void:
 	if _balance_lbl:
 		_balance_lbl.text = "$%.2f" % _balance
 	if _tab_inv_btn:
-		_tab_inv_btn.text = "ИНВЕНТАРЬ (%d)" % _inventory.size()
+		_tab_inv_btn.text = "Инв (%d)" % _inventory.size()
+	if _tab_matches_btn:
+		_tab_matches_btn.text = "Мэтчи (%d)" % _matches.size()
 
 func _rebuild_inventory_list() -> void:
 	if _inv_list_vbox == null:
@@ -981,3 +1228,172 @@ func _sell_item_by_uid(uid: int) -> void:
 			_rebuild_inventory_list()
 			sound_requested.emit("phone_pop", 0.7)
 			return
+
+# ==============================================================================
+# CLUBNET INTERNET -> POOLMATCH DATING APP (SWIPES, MATCHES & QUICK CHAT!)
+# ==============================================================================
+
+func _init_dating_profiles() -> void:
+	_dating_profiles = [
+		{
+			"name": "Алина, 22", "dist": "В этом бильярдном клубе • 14 м",
+			"bio": "Люблю американский пул, манговый вейп и тех, кто не фолит на 8-ке 🎱",
+			"chance": 0.62, "bg": Color(0.30, 0.11, 0.34), "hair": Color(0.18, 0.09, 0.06),
+			"skin": Color(0.96, 0.81, 0.70), "outfit": Color(0.92, 0.24, 0.52), "glasses": false, "long_hair": true,
+			"replies": ["Ого, давай партию на желание! 🎱", "Если у тебя правда есть нож — я иду к столу 🔥", "Я уже за барной стойкой, подходи!"],
+		},
+		{
+			"name": "Катя, 24", "dist": "Рядом с клубом • 180 м",
+			"bio": "Faceit 9 lvl, ищу напарника в CS2 и покрутить кейсы после катки. Ножи приветствуются 🔪",
+			"chance": 0.55, "bg": Color(0.11, 0.22, 0.38), "hair": Color(0.86, 0.70, 0.34),
+			"skin": Color(0.97, 0.84, 0.74), "outfit": Color(0.18, 0.64, 0.92), "glasses": true, "long_hair": true,
+			"replies": ["Кидай пати, сейчас развалим мираж!", "Карамбит Допплер?! Всё, мы женимся 💍", "Только не ставь весь баланс в автомат 😄"],
+		},
+		{
+			"name": "Вика, 21", "dist": "У барной стойки • 8 м",
+			"bio": "Ненавижу, когда тигр переворачивает стол, когда я почти забила 8-ку 🐯✨",
+			"chance": 0.68, "bg": Color(0.34, 0.16, 0.10), "hair": Color(0.76, 0.24, 0.14),
+			"skin": Color(0.96, 0.82, 0.72), "outfit": Color(0.95, 0.54, 0.18), "glasses": false, "long_hair": true,
+			"replies": ["Ахах, погладь тигра и приходи играть!", "Дай попробовать твой вейп с мятой 😎", "Ставлю $50 что обыграю тебя в 8-Ball!"],
+		},
+		{
+			"name": "Диана, 25", "dist": "Центр города • 420 м",
+			"bio": "Обожаю стильные клубы, слоты Lucky 8 и парней с ровным ударом с оттяжкой 💎",
+			"chance": 0.52, "bg": Color(0.14, 0.26, 0.24), "hair": Color(0.10, 0.08, 0.12),
+			"skin": Color(0.90, 0.73, 0.60), "outfit": Color(0.18, 0.80, 0.56), "glasses": false, "long_hair": true,
+			"replies": ["Если выбьешь 7-7-7 в автомате — свидание за твой счёт!", "Обожаю уверенных игроков 💫", "Показывай свой лучший винт!"],
+		},
+		{
+			"name": "Соня, 20", "dist": "Через дорогу • 95 м",
+			"bio": "Ищу того, кто научит натирать кий мелком и не делать кикс на первом же ударе 💙",
+			"chance": 0.72, "bg": Color(0.24, 0.12, 0.42), "hair": Color(0.88, 0.34, 0.68),
+			"skin": Color(0.98, 0.85, 0.77), "outfit": Color(0.68, 0.28, 0.96), "glasses": true, "long_hair": false,
+			"replies": ["Ура, мэтч!! Научишь меня делать клапштос? 🥰", "Сначала кейсы, потом бильярд!", "Я принесу удачу на джекпот ✨"],
+		},
+		{
+			"name": "Лера, 23", "dist": "VIP-зал • 25 м",
+			"bio": "Профи в драке киями. Если сумеешь парировать мой удар — пойду с тобой на кофе ☕⚡",
+			"chance": 0.58, "bg": Color(0.34, 0.08, 0.14), "hair": Color(0.24, 0.14, 0.08),
+			"skin": Color(0.93, 0.77, 0.65), "outfit": Color(0.88, 0.18, 0.26), "glasses": false, "long_hair": true,
+			"replies": ["Ха! Посмотрим, успеешь ли зажать ПКМ 💥", "Окей, ты дерзкий — мне нравится!", "Забей три подряд и кофе твой ☕"],
+		},
+		{
+			"name": "Милана, 26", "dist": "Напротив • 210 м",
+			"bio": "Коллекционирую Dragon Lore и победы в 8-Ball. Пиши, если ты не бот 🤖",
+			"chance": 0.50, "bg": Color(0.18, 0.20, 0.34), "hair": Color(0.92, 0.82, 0.56),
+			"skin": Color(0.95, 0.81, 0.70), "outfit": Color(0.96, 0.78, 0.24), "glasses": true, "long_hair": true,
+			"replies": ["Наконец-то нормальный соперник! 🏆", "Покажи инвентарь CS:GO, оценю!", "Встречаемся у 9-футового стола!"],
+		},
+		{
+			"name": "Даша, 22", "dist": "У игрового автомата • 6 м",
+			"bio": "Спустила $200 в Lucky 8, но верю в следующий спин! Кто составит компанию? 🎰",
+			"chance": 0.75, "bg": Color(0.28, 0.12, 0.26), "hair": Color(0.32, 0.18, 0.10),
+			"skin": Color(0.96, 0.82, 0.72), "outfit": Color(0.96, 0.36, 0.66), "glasses": false, "long_hair": false,
+			"replies": ["Пошли крутить автомат вместе!! 🎰", "Ого, ты прямо рядом стоишь 😄", "Если выпадет джекпот — делим пополам!"],
+		},
+	]
+	_dating_profiles.shuffle()
+	_dating_idx = 0
+
+func _refresh_dating_card() -> void:
+	if _dating_profiles.is_empty() or _dating_avatar == null:
+		return
+	var p: Dictionary = _dating_profiles[_dating_idx % _dating_profiles.size()]
+	_dating_avatar.set_profile(p)
+	_dating_name_lbl.text = str(p["name"])
+	_dating_dist_lbl.text = str(p["dist"])
+	_dating_bio_lbl.text = str(p["bio"])
+
+func _on_dating_swipe(is_like: bool, is_super: bool) -> void:
+	if _dating_profiles.is_empty():
+		return
+	var p: Dictionary = _dating_profiles[_dating_idx % _dating_profiles.size()]
+	if is_super:
+		if not spend_balance(10.0):
+			_dating_status_lbl.text = "Нужно $10 для Супер-лайка! Нажми [+$100]."
+			sound_requested.emit("foul", 0.5)
+			return
+	if is_like:
+		var matched: bool = is_super or (randf() < float(p.get("chance", 0.6)))
+		if matched:
+			# Avoid duplicate matches with same person
+			var already: bool = false
+			for m in _matches:
+				if str(m["name"]) == str(p["name"]):
+					already = true
+					break
+			if not already:
+				var entry := p.duplicate()
+				entry["last_msg"] = "Взаимный лайк! Напиши ей в «Мэтчи» 💬"
+				_matches.insert(0, entry)
+			add_balance(25.0)
+			_dating_status_lbl.text = "💘 ЭТО МЭТЧ с %s! (+$25 бонус!)" % str(p["name"])
+			_dating_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.75))
+			sound_requested.emit("match_chime", 0.95)
+			dating_match_found.emit(str(p["name"]), str(p["dist"]))
+		else:
+			_dating_status_lbl.text = "Лайк отправлен %s... пока без ответа." % str(p["name"])
+			_dating_status_lbl.add_theme_color_override("font_color", Color(0.70, 0.78, 0.86))
+			sound_requested.emit("phone_pop", 0.7)
+	else:
+		_dating_status_lbl.text = "Пропущено. Листаем дальше..."
+		_dating_status_lbl.add_theme_color_override("font_color", Color(0.60, 0.68, 0.76))
+		sound_requested.emit("phone_pop", 0.55)
+
+	_dating_idx = (_dating_idx + 1) % _dating_profiles.size()
+	_refresh_dating_card()
+	_refresh_balance_ui()
+
+func _rebuild_matches_list() -> void:
+	if _matches_list_vbox == null:
+		return
+	for ch in _matches_list_vbox.get_children():
+		ch.queue_free()
+
+	if _matches.is_empty():
+		var el := Label.new()
+		el.text = "Пока нет мэтчей.\nОткрой «Сайт ♥» и поставь лайк!"
+		el.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		el.autowrap_mode = TextServer.AUTOWRAP_WORD
+		_style_lbl(el, 11, Color(0.62, 0.68, 0.76))
+		_matches_list_vbox.add_child(el)
+		return
+
+	for i in range(_matches.size()):
+		var m: Dictionary = _matches[i]
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_box(Color(0.11, 0.09, 0.16, 0.96), Color(1.0, 0.36, 0.64, 0.55), 9, 1, 8, 6))
+		_matches_list_vbox.add_child(card)
+
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 4)
+		card.add_child(cv)
+
+		var top_h := HBoxContainer.new()
+		cv.add_child(top_h)
+
+		var nm := Label.new()
+		nm.text = "♥ " + str(m["name"])
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_style_lbl(nm, 12, Color(1.0, 0.58, 0.78), true)
+		top_h.add_child(nm)
+
+		var chat_btn := Button.new()
+		chat_btn.text = "Написать 💬"
+		chat_btn.custom_minimum_size = Vector2(82, 24)
+		chat_btn.add_theme_font_size_override("font_size", 10)
+		_style_btn(chat_btn, Color(0.56, 0.14, 0.36, 0.96), Color(1.0, 0.50, 0.76), 6, 6, 2)
+		var m_idx := i
+		chat_btn.pressed.connect(func():
+			var replies: Array = _matches[m_idx].get("replies", ["Пошли играть в бильярд!"])
+			_matches[m_idx]["last_msg"] = "Она: «%s»" % str(replies[randi() % replies.size()])
+			sound_requested.emit("match_chime", 0.75)
+			_rebuild_matches_list()
+		)
+		top_h.add_child(chat_btn)
+
+		var msg := Label.new()
+		msg.text = str(m.get("last_msg", ""))
+		msg.autowrap_mode = TextServer.AUTOWRAP_WORD
+		_style_lbl(msg, 10, Color(0.84, 0.88, 0.94))
+		cv.add_child(msg)

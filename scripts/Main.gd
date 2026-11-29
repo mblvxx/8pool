@@ -62,6 +62,19 @@ var _vape_cd: float = 0.0
 var _vape_puff_count: int = 0
 var _vape_flavor_idx: int = 0
 var _vape_puff_mesh: SphereMesh
+
+# Restroom (WC) interactive 3D aimable stream state
+var _pee_mouse_held: bool = false
+var _pee_drops: Array[Dictionary] = []
+var _pee_spawn_accum: float = 0.0
+var _pee_splash_cd: float = 0.0
+var _pee_relief: float = 0.0
+var _pee_hits: int = 0
+var _pee_total: int = 0
+var _pee_drop_mesh: SphereMesh
+var _pee_drop_mat: StandardMaterial3D
+var _pee_splash_mat: StandardMaterial3D
+var _zone_prompt_active: bool = false
 const VAPE_FLAVORS := [
 	{"name": "Мята-Лёд", "color": Color(0.24, 0.92, 1.0), "cloud": Color(0.90, 0.97, 1.0)},
 	{"name": "Манго-Маракуйя", "color": Color(1.0, 0.68, 0.16), "cloud": Color(1.0, 0.96, 0.90)},
@@ -360,6 +373,7 @@ func _connect_hud_signals() -> void:
 	_hud.spin_changed.connect(func(v: Vector2): _english_xy = v)
 	_hud.chalk_requested.connect(_trigger_chalk_cue)
 	_hud.vape_requested.connect(_trigger_vape)
+	_hud.arcade_spin_triggered.connect(func(): _room.trigger_arcade_lever_spin(2.2))
 	_hud.ui_sound_requested.connect(func(ev: String, intensity: float): _sound.play_event(ev, intensity))
 	_hud.phone_state_changed.connect(func(_open: bool): _update_mouse_capture())
 	_hud.decision_chosen.connect(_on_decision_chosen)
@@ -495,6 +509,9 @@ func _on_return_to_menu() -> void:
 	_tiger_mode = false
 	_hud.set_lan_mode(false)
 	_hud.set_phone_open(false)
+	_hud.show_arcade(false)
+	_hud.update_toilet_hud(false, 0.0, 100)
+	_pee_mouse_held = false
 	_hud.set_power_gauge_visible(false)
 	_hud.update_upgrades_summary(_get_p1_name(), _get_p2_name(), {}, {}, 0, false)
 	_tiger.visible = false
@@ -905,9 +922,10 @@ func _process(delta: float) -> void:
 
 	_update_camera(delta)
 
-	# Update dust puffs, vape smoke clouds & 3D shockwaves
+	# Update dust puffs, vape smoke clouds, restroom droplets & 3D shockwaves
 	_update_dust_puffs(delta)
 	_update_vape_puffs(delta)
+	_update_restroom_and_arcade(delta)
 	_update_shockwaves(delta)
 	_update_table_tilt_visuals(delta)
 
@@ -1094,11 +1112,31 @@ func _process_walk_movement(delta: float) -> void:
 			_walk_bob_t += delta * (13.5 if _is_sprinting_this_frame else 8.2)
 
 func _resolve_walk_collision(desired: Vector2, prev: Vector2) -> Vector2:
-	# 1. Clamp inside room walls (leaving room for corner furniture)
-	var p := Vector2(
-		clampf(desired.x, -ROOM_BOUND_X, ROOM_BOUND_X),
-		clampf(desired.y, -ROOM_BOUND_Z, ROOM_BOUND_Z)
-	)
+	# 1. Room walls + Open WC Restroom doorway on right wall (+X = 4.2, |z| <= 0.46)
+	var p := desired
+	var in_door_z: bool = absf(p.y) <= PoolRoom3D.WC_DOOR_WALK_Z
+	if prev.x <= PoolRoom3D.ROOM_HALF_X - 0.10:
+		# Inside main billiards hall (allow walking right through WC doorway!)
+		var max_x: float = (PoolRoom3D.WC_MAX_X - 0.52) if in_door_z else (PoolRoom3D.ROOM_HALF_X - 0.48)
+		p.x = clampf(p.x, -ROOM_BOUND_X, max_x)
+		if p.x > PoolRoom3D.ROOM_HALF_X - 0.42:
+			p.y = clampf(p.y, -PoolRoom3D.WC_DOOR_WALK_Z, PoolRoom3D.WC_DOOR_WALK_Z)
+		else:
+			p.y = clampf(p.y, -ROOM_BOUND_Z, ROOM_BOUND_Z)
+	else:
+		# Inside WC Restroom (allow walking left back through doorway!)
+		var min_x: float = -ROOM_BOUND_X if in_door_z else (PoolRoom3D.ROOM_HALF_X + 0.34)
+		p.x = clampf(p.x, min_x, PoolRoom3D.WC_MAX_X - 0.56)
+		if p.x < PoolRoom3D.ROOM_HALF_X + 0.30:
+			p.y = clampf(p.y, -PoolRoom3D.WC_DOOR_WALK_Z, PoolRoom3D.WC_DOOR_WALK_Z)
+		else:
+			p.y = clampf(p.y, -PoolRoom3D.WC_HALF_Z + 0.42, PoolRoom3D.WC_HALF_Z - 0.42)
+
+	# Keep player from walking inside the 3D Arcade Slot Machine cabinet
+	var arc_d: Vector2 = p - Vector2(PoolRoom3D.ARCADE_POS.x, PoolRoom3D.ARCADE_POS.y - 0.15)
+	if absf(arc_d.x) < 0.62 and absf(arc_d.y) < 0.55:
+		p.y = PoolRoom3D.ARCADE_POS.y + 0.42
+
 	# 2. Smooth sliding around the 9-foot table exclusion box
 	if absf(p.x) < TABLE_BLOCK_X and absf(p.y) < TABLE_BLOCK_Z:
 		# Try sliding along X only or Z only first
@@ -1233,13 +1271,14 @@ func _step_ai(delta: float) -> void:
 			_execute_shot(_aim_dir, target_p, _english_xy)
 
 func _input(event: InputEvent) -> void:
-	# Intercept Arrow Up [↑] BEFORE Godot GUI focus navigation (ui_up) can eat it!
+	# Smartphone hotkey on completely free key [M] (Mobile) — zero conflict with spin/arrows!
 	if event is InputEventKey:
 		var ke := event as InputEventKey
-		if ke.pressed and not ke.echo and ke.keycode == KEY_UP:
+		if ke.pressed and not ke.echo and ke.keycode == KEY_M:
 			if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
 				if _charging_drag or _charging_space:
 					_cancel_charge()
+				_pee_mouse_held = false
 				_hud.toggle_phone()
 				_update_mouse_capture()
 				get_viewport().set_input_as_handled()
@@ -1260,7 +1299,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _hud.is_any_modal_open():
 				if ke.keycode == KEY_ESCAPE:
-					if _hud.is_phone_open():
+					if _hud.is_arcade_open():
+						_hud.show_arcade(false)
+					elif _hud.is_phone_open():
 						_hud.set_phone_open(false)
 					elif _hud.is_rules_open():
 						_hud.toggle_rules()
@@ -1329,11 +1370,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			if ke.keycode == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				_try_pet_tiger()
 				return
-			if ke.keycode == KEY_E and _phase == PoolConstants.GamePhase.AIMING and _camera_mode == PoolConstants.CameraMode.WALK_3D:
-				if _in_shot_stance:
-					_exit_shot_stance()
-				else:
-					_enter_shot_stance()
+			if ke.keycode == KEY_E and _camera_mode == PoolConstants.CameraMode.WALK_3D:
+				# Near the 3D Arcade Slot Machine -> open Lucky 8 Slots in ANY phase!
+				if not _in_shot_stance and _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.85 and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+					_hud.show_arcade(true)
+					_update_mouse_capture()
+					return
+				if _phase == PoolConstants.GamePhase.AIMING:
+					if _in_shot_stance:
+						_exit_shot_stance()
+					elif _walk_pos.x < PoolRoom3D.ROOM_HALF_X - 0.15:
+						_enter_shot_stance()
 				return
 			# Keys 1..6 call pockets directly!
 			if _phase == PoolConstants.GamePhase.AIMING and ke.keycode >= KEY_1 and ke.keycode <= KEY_6:
@@ -1411,10 +1458,22 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 			_walk_pitch = clampf(_walk_pitch - mm.relative.y * 0.0024, -1.22, 0.65)
 		elif event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if _walk_pos.x > PoolRoom3D.ROOM_HALF_X - 0.05:
+					# Inside WC Restroom: hold LMB to aim and control 3D pee stream with mouse!
+					_pee_mouse_held = mb.pressed
+					return
+				elif not mb.pressed:
+					_pee_mouse_held = false
 			if mb.button_index == MOUSE_BUTTON_RIGHT and _brawl_mode:
 				_player_blocking = mb.pressed
 				return
 			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				# Clicking right next to Arcade Slot Machine opens it!
+				if _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.55 and _phase != PoolConstants.GamePhase.PLACE_CUE_BALL:
+					_hud.show_arcade(true)
+					_update_mouse_capture()
+					return
 				if _phase == PoolConstants.GamePhase.PLACE_CUE_BALL:
 					var hit := _raycast_table_plane(_get_aim_screen_pos())
 					if hit.x < 900.0:
@@ -3023,7 +3082,7 @@ func _trigger_vape() -> void:
 		_fp_hands.trigger_vape_animation(led_col)
 	else:
 		_vape_orbit_exhale_timer = 0.65
-	_hud.show_toast("ЗАТЯЖКА ВЕЙПОМ #%d" % _vape_puff_count, "Вкус: %s  •  Нажми [↑], чтобы покрутить кейсы CS:GO!" % str(flv["name"]), false, 1.9)
+	_hud.show_toast("ЗАТЯЖКА ВЕЙПОМ #%d" % _vape_puff_count, "Вкус: %s  •  Нажми [M], чтобы открыть смартфон!" % str(flv["name"]), false, 1.9)
 
 func _start_vape_exhale() -> void:
 	_sound.play_event("vape_exhale", 0.95)
@@ -3113,6 +3172,167 @@ func _update_vape_puffs(delta: float) -> void:
 		var col := mat.albedo_color
 		col.a = float(vp["base_alpha"]) * pow(frac, 1.25)
 		mat.albedo_color = col
+
+# ==============================================================================
+# RESTROOM (WC) AIMABLE 3D STREAM & ARCADE PROXIMITY PROMPT
+# ==============================================================================
+
+func _update_restroom_and_arcade(delta: float) -> void:
+	# Update existing 3D stream droplets (parabolic gravity + urinal target hit detection!)
+	if _pee_splash_cd > 0.0:
+		_pee_splash_cd = maxf(0.0, _pee_splash_cd - delta)
+
+	for i in range(_pee_drops.size() - 1, -1, -1):
+		var d: Dictionary = _pee_drops[i]
+		var n: MeshInstance3D = d["node"]
+		var life: float = float(d["life"]) - delta
+		d["life"] = life
+		if life <= 0.0 or not is_instance_valid(n):
+			if is_instance_valid(n):
+				n.queue_free()
+			_pee_drops.remove_at(i)
+			continue
+		var vel: Vector3 = d["vel"]
+		vel.y -= 9.2 * delta
+		d["vel"] = vel
+		var np: Vector3 = n.position + vel * delta
+		n.position = np
+
+		if not bool(d["is_splash"]):
+			# Check hit against either porcelain urinal bowl!
+			var hit_urinal: bool = false
+			var bullseye: bool = false
+			for uc in PoolRoom3D.URINAL_CENTERS:
+				if absf(np.x - uc.x) < 0.30 and absf(np.z - uc.z) < 0.24 and np.y > PoolRoom3D.FLOOR_Y + 0.56 and np.y < PoolRoom3D.FLOOR_Y + 1.26:
+					hit_urinal = true
+					var target_pt := Vector3(PoolRoom3D.WC_MAX_X - 0.17, PoolRoom3D.FLOOR_Y + 0.82, uc.z)
+					if np.distance_to(target_pt) < 0.16:
+						bullseye = true
+					break
+
+			var hit_floor_or_wall: bool = (
+				np.y <= PoolRoom3D.FLOOR_Y + 0.02
+				or np.x >= PoolRoom3D.WC_MAX_X - 0.09
+				or absf(np.z) >= PoolRoom3D.WC_HALF_Z - 0.09
+			)
+			if hit_urinal or hit_floor_or_wall:
+				_pee_total += 1
+				if hit_urinal:
+					_pee_hits += 1
+					_pee_relief = minf(100.0, _pee_relief + (1.35 if bullseye else 0.95))
+					if _pee_splash_cd <= 0.0:
+						_pee_splash_cd = 0.095
+						_sound.play_event("pee_splash", 0.90 if bullseye else 0.60)
+				else:
+					_pee_relief = minf(100.0, _pee_relief + 0.38)
+					if _pee_splash_cd <= 0.0:
+						_pee_splash_cd = 0.15
+						_sound.play_event("pee_splash", 0.35)
+				_spawn_pee_splash(np)
+				n.queue_free()
+				_pee_drops.remove_at(i)
+				if _pee_relief >= 100.0:
+					_complete_restroom_relief()
+					break
+
+	if _phase == PoolConstants.GamePhase.MENU or _phase == PoolConstants.GamePhase.GAME_OVER:
+		_pee_mouse_held = false
+		_hud.update_toilet_hud(false, 0.0, 100)
+		return
+
+	var in_wc: bool = (_camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _walk_pos.x > PoolRoom3D.ROOM_HALF_X - 0.05)
+	var near_arcade: bool = (_camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.85)
+
+	if in_wc and not _hud.is_any_modal_open():
+		var acc_pct: int = 100 if _pee_total == 0 else int(round(100.0 * float(_pee_hits) / float(_pee_total)))
+		_hud.update_toilet_hud(true, _pee_relief, acc_pct)
+		_hud.set_action_prompt("WC • Зажми [ЛКМ] или [P], чтобы управлять струёй мышкой прямо в красную мишень!  •  [M] телефон")
+		_zone_prompt_active = true
+
+		var streaming: bool = _pee_mouse_held or Input.is_key_pressed(KEY_P)
+		if streaming:
+			_pee_spawn_accum += delta
+			while _pee_spawn_accum >= 0.016:
+				_pee_spawn_accum -= 0.016
+				_spawn_pee_droplet()
+		else:
+			_pee_spawn_accum = 0.0
+	else:
+		_pee_mouse_held = false
+		_hud.update_toilet_hud(false, 0.0, 100)
+		if near_arcade and not _hud.is_any_modal_open():
+			_hud.set_action_prompt("🎰 ИГРОВОЙ АВТОМАТ «LUCKY 8» • Нажмите [E] или [ЛКМ], чтобы крутить слоты!  •  [M] телефон")
+			_zone_prompt_active = true
+		elif _zone_prompt_active:
+			_zone_prompt_active = false
+			if _phase == PoolConstants.GamePhase.AIMING:
+				_refresh_aim_status_and_pockets()
+			else:
+				_hud.set_action_prompt("")
+
+func _init_pee_assets() -> void:
+	if _pee_drop_mesh != null:
+		return
+	_pee_drop_mesh = SphereMesh.new()
+	_pee_drop_mesh.radius = 0.013
+	_pee_drop_mesh.height = 0.026
+	_pee_drop_mesh.radial_segments = 8
+	_pee_drop_mesh.rings = 6
+
+	_pee_drop_mat = StandardMaterial3D.new()
+	_pee_drop_mat.albedo_color = Color(1.0, 0.88, 0.24, 0.86)
+	_pee_drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_pee_drop_mat.roughness = 0.08
+	_pee_drop_mat.emission_enabled = true
+	_pee_drop_mat.emission = Color(0.95, 0.80, 0.18)
+	_pee_drop_mat.emission_energy_multiplier = 0.55
+
+	_pee_splash_mat = StandardMaterial3D.new()
+	_pee_splash_mat.albedo_color = Color(1.0, 0.94, 0.52, 0.72)
+	_pee_splash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_pee_splash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+func _spawn_pee_droplet() -> void:
+	_init_pee_assets()
+	var mi := MeshInstance3D.new()
+	mi.mesh = _pee_drop_mesh
+	mi.material_override = _pee_drop_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var fwd := -_camera.global_transform.basis.z.normalized()
+	var right := _camera.global_transform.basis.x.normalized()
+	var origin := _camera.global_position + Vector3(0.0, -0.44, 0.0) + fwd * 0.16
+	mi.position = origin
+	mi.scale = Vector3(0.85, 0.85, 1.85)
+	add_child(mi)
+
+	# Stream speed responds gently to relief progress & natural micro-jitter!
+	var pressure: float = lerpf(3.25, 2.35, _pee_relief / 100.0)
+	var vel := fwd * pressure + Vector3(0.0, 0.48, 0.0) + right * randf_range(-0.07, 0.07) + Vector3(0.0, randf_range(-0.05, 0.05), 0.0)
+	_pee_drops.append({"node": mi, "vel": vel, "life": 1.15, "is_splash": false})
+
+func _spawn_pee_splash(pos: Vector3) -> void:
+	_init_pee_assets()
+	for _k in range(2):
+		var mi := MeshInstance3D.new()
+		mi.mesh = _pee_drop_mesh
+		mi.material_override = _pee_splash_mat
+		mi.position = pos
+		mi.scale = Vector3.ONE * randf_range(0.35, 0.65)
+		add_child(mi)
+		var v := Vector3(randf_range(-0.55, 0.25), randf_range(0.35, 0.95), randf_range(-0.55, 0.55))
+		_pee_drops.append({"node": mi, "vel": v, "life": 0.22, "is_splash": true})
+
+func _complete_restroom_relief() -> void:
+	var acc_pct: int = 100 if _pee_total == 0 else int(round(100.0 * float(_pee_hits) / float(_pee_total)))
+	var reward: int = clampi(int(acc_pct / 3), 5, 30)
+	_hud.add_phone_balance(float(reward))
+	_sound.play_event("toilet_flush", 1.0)
+	_hud.show_toast("ПОЛНОЕ ОБЛЕГЧЕНИЕ! 🚽", "Точность в мишень: %d%% • Награда +$%d за меткость!" % [acc_pct, reward], false, 3.6)
+	_pee_relief = 0.0
+	_pee_hits = 0
+	_pee_total = 0
+	_pee_mouse_held = false
 
 # ==============================================================================
 # CHINESE BILLIARDS WITH TIGER, PERMANENT UPGRADES & CHAOS ACTION!

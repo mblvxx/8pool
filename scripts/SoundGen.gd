@@ -35,6 +35,11 @@ var _snd_case_open: AudioStreamWAV
 var _snd_case_drop: AudioStreamWAV
 var _snd_case_gold: AudioStreamWAV
 var _snd_phone_pop: AudioStreamWAV
+var _snd_slot_pull: AudioStreamWAV
+var _snd_slot_win: AudioStreamWAV
+var _snd_match_chime: AudioStreamWAV
+var _snd_pee_splash: AudioStreamWAV
+var _snd_toilet_flush: AudioStreamWAV
 
 var _last_ball_sound_ms: int = 0
 var muted: bool = false
@@ -69,6 +74,11 @@ func _ready() -> void:
 	_snd_case_drop = _gen_case_drop()
 	_snd_case_gold = _gen_case_gold()
 	_snd_phone_pop = _gen_phone_pop()
+	_snd_slot_pull = _gen_slot_pull()
+	_snd_slot_win = _gen_slot_win()
+	_snd_match_chime = _gen_match_chime()
+	_snd_pee_splash = _gen_pee_splash()
+	_snd_toilet_flush = _gen_toilet_flush()
 
 func play_event(event_type: String, intensity: float = 0.8) -> void:
 	if muted:
@@ -128,6 +138,16 @@ func play_event(event_type: String, intensity: float = 0.8) -> void:
 			_play_stream(_snd_case_gold, -2.5, 1.0)
 		"phone_pop":
 			_play_stream(_snd_phone_pop, -8.5, randf_range(0.96, 1.05))
+		"slot_pull":
+			_play_stream(_snd_slot_pull, -5.0, randf_range(0.95, 1.05))
+		"slot_win":
+			_play_stream(_snd_slot_win, -3.5, 1.0)
+		"match_chime":
+			_play_stream(_snd_match_chime, -4.5, 1.0)
+		"pee_splash":
+			_play_stream(_snd_pee_splash, linear_to_db(clampf(intensity * 0.45, 0.08, 0.55)), randf_range(0.88, 1.24))
+		"toilet_flush":
+			_play_stream(_snd_toilet_flush, -4.0, 1.0)
 
 func _play_stream(stream: AudioStreamWAV, vol_db: float, pitch: float) -> void:
 	var p := _players[_next_player]
@@ -564,4 +584,93 @@ func _gen_phone_pop() -> AudioStreamWAV:
 		var t: float = float(i) / float(SAMPLE_RATE)
 		var freq: float = lerpf(580.0, 960.0, t / dur)
 		buf[i] = clampf(sin(TAU * freq * t) * sin(PI * t / dur) * 0.42, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_slot_pull() -> AudioStreamWAV:
+	var dur: float = 0.24
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var freq: float = lerpf(320.0, 140.0, t / dur)
+		var s: float = sin(TAU * freq * t) * 0.42 * exp(-t * 16.0)
+		if t > 0.14:
+			var dt: float = t - 0.14
+			s += sin(TAU * 1680.0 * dt) * 0.48 * exp(-dt * 95.0)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_slot_win() -> AudioStreamWAV:
+	# Classic casino coin cascade arpeggio!
+	var dur: float = 0.92
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [659.25, 783.99, 987.77, 1318.51, 1567.98, 1975.53]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		for k in range(notes.size()):
+			var st: float = float(k) * 0.075
+			if t >= st:
+				var dt: float = t - st
+				s += (sin(TAU * notes[k] * dt) * 0.26 + sin(TAU * notes[k] * 2.5 * dt) * 0.10) * exp(-dt * 5.2)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_match_chime() -> AudioStreamWAV:
+	# Bright romantic dating-app "It's a Match!" double chord ding!
+	var dur: float = 0.65
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var notes: Array[float] = [587.33, 880.0, 1174.66, 1479.98]
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		for k in range(notes.size()):
+			var st: float = float(k) * 0.055
+			if t >= st:
+				var dt: float = t - st
+				s += sin(TAU * notes[k] * dt) * 0.28 * exp(-dt * 6.0)
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_pee_splash() -> AudioStreamWAV:
+	# Crisp water droplet splash against porcelain
+	var dur: float = 0.11
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 612
+	var lp: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env: float = sin(PI * clampf(t / dur, 0.0, 1.0))
+		var white: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.34)
+		var bubble: float = sin(TAU * lerpf(640.0, 1420.0, t / dur) * t) * 0.22
+		buf[i] = clampf((lp * 0.68 + bubble) * env, -1.0, 1.0)
+	return _make_wav(buf)
+
+func _gen_toilet_flush() -> AudioStreamWAV:
+	# Swirling water flush whoosh!
+	var dur: float = 1.35
+	var n: int = int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 999
+	var lp: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var frac: float = clampf(t / dur, 0.0, 1.0)
+		var env: float = sin(PI * pow(frac, 0.65))
+		var swirl: float = 0.72 + 0.28 * sin(TAU * 4.5 * t)
+		var white: float = rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, lerpf(0.26, 0.09, frac))
+		var hum: float = sin(TAU * lerpf(210.0, 110.0, frac) * t) * 0.14
+		buf[i] = clampf((lp * 0.85 + hum) * env * swirl, -1.0, 1.0)
 	return _make_wav(buf)
