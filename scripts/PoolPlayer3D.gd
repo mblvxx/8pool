@@ -796,13 +796,24 @@ func get_mouth_world_pos() -> Vector3:
 		return _head.to_global(Vector3(0.0, 0.11, -0.14))
 	return Vector3(world_pos.x, FLOOR_Y + world_y_offset + 1.54, world_pos.y)
 
+func get_pelvis_world_pos() -> Vector3:
+	if _hips != null:
+		return _hips.to_global(Vector3(0.0, -0.02, -0.16))
+	return Vector3(world_pos.x, FLOOR_Y + world_y_offset + 0.88, world_pos.y)
+
 func get_look_forward_3d() -> Vector3:
 	return (-global_transform.basis.z).normalized()
 
 # --- TABLE-PERIMETER PATHFINDING ---
 
 func _push_outside_table(p: Vector2) -> Vector2:
-	var out := Vector2(clampf(p.x, -3.45, 3.45), clampf(p.y, -2.65, 2.65))
+	# Allow walking freely through the open WC doorway (+X > 3.55) into the Restroom!
+	var out := p
+	if p.x > 3.55:
+		out.x = clampf(p.x, -3.45, PoolRoom3D.WC_MAX_X - 0.50)
+		out.y = clampf(p.y, -PoolRoom3D.WC_HALF_Z + 0.38, PoolRoom3D.WC_HALF_Z - 0.38)
+	else:
+		out = Vector2(clampf(p.x, -3.45, 3.60), clampf(p.y, -2.65, 2.65))
 	if absf(out.x) < TABLE_CLEAR_X and absf(out.y) < TABLE_CLEAR_Z:
 		var dx: float = TABLE_CLEAR_X - absf(out.x)
 		var dz: float = TABLE_CLEAR_Z - absf(out.y)

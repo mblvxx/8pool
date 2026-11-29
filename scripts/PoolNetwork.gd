@@ -34,6 +34,7 @@ signal tiger_sync_received(tiger_state: Dictionary, orbs: Array, player_upgrades
 signal pet_tiger_requested()
 signal chalk_effect_received()
 signal vape_effect_received(flavor_idx: int)
+signal pee_state_received(active: bool, pitch: float)
 
 var is_active: bool = false
 var is_host: bool = false
@@ -437,6 +438,10 @@ func send_vape_effect(flavor_idx: int) -> void:
 	if is_active and is_in_match and remote_peer_id > 0:
 		_rpc_vape_effect.rpc_id(remote_peer_id, flavor_idx)
 
+func send_pee_state(active: bool, pitch: float) -> void:
+	if is_active and is_in_match and remote_peer_id > 0:
+		_rpc_pee_state.rpc_id(remote_peer_id, active, pitch)
+
 # ==============================================================================
 # GAMEPLAY RPC RECEIVERS
 # ==============================================================================
@@ -542,3 +547,9 @@ func _rpc_vape_effect(flavor_idx: int) -> void:
 	if not is_active or not is_in_match:
 		return
 	vape_effect_received.emit(flavor_idx)
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_pee_state(active: bool, pitch: float) -> void:
+	if not is_active or not is_in_match:
+		return
+	pee_state_received.emit(active, pitch)

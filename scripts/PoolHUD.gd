@@ -20,6 +20,7 @@ signal spin_changed(spin_xy: Vector2)
 signal chalk_requested()
 signal vape_requested()
 signal arcade_spin_triggered()
+signal fullscreen_toggle_requested()
 signal ui_sound_requested(event_type: String, intensity: float)
 signal phone_state_changed(is_open: bool)
 signal decision_chosen(choice: String)
@@ -124,6 +125,8 @@ var _menu_overlay: Control
 var _lan_overlay: ColorRect
 var _pause_overlay: ColorRect
 var _pause_menu_btn: Button
+var _pause_fs_btn: Button
+var _menu_fs_btn: Button
 var _pause_sub_lbl: Label
 var _rules_overlay: ColorRect
 var _upgrades_overlay: ColorRect
@@ -820,6 +823,14 @@ func _build_hud() -> void:
 	rules_btn.pressed.connect(func(): toggle_rules())
 	br_h.add_child(rules_btn)
 
+	var fs_dock_btn := Button.new()
+	fs_dock_btn.text = "⛶ [F11]"
+	fs_dock_btn.tooltip_text = "На весь экран / В окне [F11]"
+	fs_dock_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(fs_dock_btn, Color(0.08, 0.11, 0.15, 0.85), COL_CYAN, 7, 8, 5)
+	fs_dock_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
+	br_h.add_child(fs_dock_btn)
+
 	var menu_btn := Button.new()
 	menu_btn.text = "Пауза [Esc]"
 	menu_btn.add_theme_font_size_override("font_size", 11)
@@ -1019,7 +1030,7 @@ func _build_start_menu() -> void:
 	v.add_child(foot_h)
 
 	var rules_menu_btn := Button.new()
-	rules_menu_btn.text = "Правила и управление [H]"
+	rules_menu_btn.text = "Правила [H]"
 	rules_menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rules_menu_btn.custom_minimum_size = Vector2(0, 36)
 	rules_menu_btn.add_theme_font_size_override("font_size", 12)
@@ -1027,9 +1038,18 @@ func _build_start_menu() -> void:
 	rules_menu_btn.pressed.connect(func(): toggle_rules())
 	foot_h.add_child(rules_menu_btn)
 
+	_menu_fs_btn = Button.new()
+	_menu_fs_btn.text = "Весь экран [F11]"
+	_menu_fs_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_menu_fs_btn.custom_minimum_size = Vector2(0, 36)
+	_menu_fs_btn.add_theme_font_size_override("font_size", 12)
+	_style_button(_menu_fs_btn, Color(0.08, 0.16, 0.24, 0.90), COL_CYAN)
+	_menu_fs_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
+	foot_h.add_child(_menu_fs_btn)
+
 	var quit_menu_btn := Button.new()
 	quit_menu_btn.text = "Выйти"
-	quit_menu_btn.custom_minimum_size = Vector2(116, 36)
+	quit_menu_btn.custom_minimum_size = Vector2(88, 36)
 	quit_menu_btn.add_theme_font_size_override("font_size", 12)
 	_style_button(quit_menu_btn, Color(0.26, 0.09, 0.10, 0.90), COL_CRIMSON)
 	quit_menu_btn.pressed.connect(func(): quit_game_requested.emit())
@@ -1441,6 +1461,13 @@ func _build_pause_modal() -> void:
 	_style_button(rules_btn)
 	rules_btn.pressed.connect(func(): toggle_rules())
 	v.add_child(rules_btn)
+
+	_pause_fs_btn = Button.new()
+	_pause_fs_btn.text = "На весь экран [F11]"
+	_pause_fs_btn.custom_minimum_size = Vector2(0, 38)
+	_style_button(_pause_fs_btn, Color(0.08, 0.18, 0.28, 0.94), COL_CYAN)
+	_pause_fs_btn.pressed.connect(func(): fullscreen_toggle_requested.emit())
+	v.add_child(_pause_fs_btn)
 
 	_pause_menu_btn = Button.new()
 	_pause_menu_btn.text = "В главное меню"
@@ -2092,6 +2119,12 @@ func _finish_arcade_spin() -> void:
 		_arcade_result_lbl.text = msg
 		_arcade_result_lbl.add_theme_color_override("font_color", COL_TEXT_SEC)
 		ui_sound_requested.emit("foul", 0.45)
+
+func update_fullscreen_label(is_fs: bool) -> void:
+	if _menu_fs_btn:
+		_menu_fs_btn.text = "В окне [F11]" if is_fs else "Весь экран [F11]"
+	if _pause_fs_btn:
+		_pause_fs_btn.text = "Переключить в окно [F11]" if is_fs else "На весь экран [F11]"
 
 func update_toilet_hud(show_wc: bool, relief_pct: float, acc_pct: int) -> void:
 	if _toilet_panel == null:

@@ -30,8 +30,8 @@ const RARITY_NAMES := {
 	Rarity.GOLD: "★ Редкий особый предмет",
 }
 
-const PHONE_W: float = 348.0
-const PHONE_H: float = 594.0
+const PHONE_W: float = 342.0
+const PHONE_H: float = 548.0
 
 # ==============================================================================
 # INNER HORIZONTAL CS:GO ROULETTE REEL WIDGET
@@ -510,11 +510,11 @@ func _style_btn(btn: Button, bg: Color, accent: Color, radius: int = 8, px: int 
 
 func _build_phone() -> void:
 	_phone_frame = PanelContainer.new()
-	_phone_frame.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_phone_frame.offset_right = -18
-	_phone_frame.offset_left = -18 - PHONE_W
-	_phone_frame.offset_bottom = PHONE_H + 30
-	_phone_frame.offset_top = 30
+	_phone_frame.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_phone_frame.offset_top = -PHONE_H * 0.5
+	_phone_frame.offset_bottom = PHONE_H * 0.5
+	_phone_frame.offset_left = 40.0
+	_phone_frame.offset_right = 40.0 + PHONE_W
 	_phone_frame.custom_minimum_size = Vector2(PHONE_W, PHONE_H)
 	_phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 
@@ -921,13 +921,19 @@ func _process(delta: float) -> void:
 
 	var target: float = 1.0 if _is_open else 0.0
 	if absf(_slide_t - target) > 0.002:
-		_slide_t = lerpf(_slide_t, target, clampf(delta * 13.0, 0.0, 1.0))
+		_slide_t = lerpf(_slide_t, target, clampf(delta * 14.0, 0.0, 1.0))
 		var eased: float = _slide_t * _slide_t * (3.0 - 2.0 * _slide_t)
-		var bot_y: float = lerpf(PHONE_H + 36.0, -16.0, eased)
-		_phone_frame.offset_bottom = bot_y
-		_phone_frame.offset_top = bot_y - PHONE_H
+		var right_x: float = lerpf(PHONE_W + 40.0, -18.0, eased)
+		_phone_frame.offset_right = right_x
+		_phone_frame.offset_left = right_x - PHONE_W
+		_phone_frame.offset_top = -PHONE_H * 0.5
+		_phone_frame.offset_bottom = PHONE_H * 0.5
 		visible = _is_open or _slide_t > 0.01
-	elif not _is_open:
+	elif _is_open:
+		_phone_frame.offset_right = -18.0
+		_phone_frame.offset_left = -18.0 - PHONE_W
+		visible = true
+	else:
 		visible = false
 
 func toggle_phone() -> void:

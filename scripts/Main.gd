@@ -75,6 +75,11 @@ var _pee_drop_mesh: SphereMesh
 var _pee_drop_mat: StandardMaterial3D
 var _pee_splash_mat: StandardMaterial3D
 var _zone_prompt_active: bool = false
+var _remote_pee_active: bool = false
+var _remote_pee_pitch: float = -0.25
+var _remote_pee_accum: float = 0.0
+var _net_pee_sync_accum: float = 0.0
+var _last_sent_pee: bool = false
 const VAPE_FLAVORS := [
 	{"name": "Мята-Лёд", "color": Color(0.24, 0.92, 1.0), "cloud": Color(0.90, 0.97, 1.0)},
 	{"name": "Манго-Маракуйя", "color": Color(1.0, 0.68, 0.16), "cloud": Color(1.0, 0.96, 0.90)},
@@ -374,6 +379,7 @@ func _connect_hud_signals() -> void:
 	_hud.chalk_requested.connect(_trigger_chalk_cue)
 	_hud.vape_requested.connect(_trigger_vape)
 	_hud.arcade_spin_triggered.connect(func(): _room.trigger_arcade_lever_spin(2.2))
+	_hud.fullscreen_toggle_requested.connect(_toggle_fullscreen)
 	_hud.ui_sound_requested.connect(func(ev: String, intensity: float): _sound.play_event(ev, intensity))
 	_hud.phone_state_changed.connect(func(_open: bool): _update_mouse_capture())
 	_hud.decision_chosen.connect(_on_decision_chosen)
@@ -407,6 +413,7 @@ func _connect_network_signals() -> void:
 	_net.pet_tiger_requested.connect(_on_net_pet_tiger_requested)
 	_net.chalk_effect_received.connect(_on_net_chalk_effect)
 	_net.vape_effect_received.connect(_on_net_vape_effect)
+	_net.pee_state_received.connect(_on_net_pee_state)
 
 func _is_lan_host() -> bool:
 	return _lan_mode and _net.is_host
@@ -512,6 +519,8 @@ func _on_return_to_menu() -> void:
 	_hud.show_arcade(false)
 	_hud.update_toilet_hud(false, 0.0, 100)
 	_pee_mouse_held = false
+	_remote_pee_active = false
+	_last_sent_pee = false
 	_hud.set_power_gauge_visible(false)
 	_hud.update_upgrades_summary(_get_p1_name(), _get_p2_name(), {}, {}, 0, false)
 	_tiger.visible = false
@@ -1064,14 +1073,14 @@ func _process_walk_movement(delta: float) -> void:
 	if _in_shot_stance:
 		# Pressing W/S while in stance smoothly stands you up if not charging a shot
 		if not _charging_drag and not _charging_space:
-			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_S):
+			if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_S):
 				_exit_shot_stance()
 				return
 			# A/D gently micro-orbits cue stance around the cue ball!
 			var rot_in: float = 0.0
-			if Input.is_key_pressed(KEY_A):
+			if Input.is_physical_key_pressed(KEY_A):
 				rot_in -= 1.0
-			if Input.is_key_pressed(KEY_D):
+			if Input.is_physical_key_pressed(KEY_D):
 				rot_in += 1.0
 			if absf(rot_in) > 0.0:
 				var spd: float = 0.16 if Input.is_key_pressed(KEY_SHIFT) else 0.65
@@ -1089,13 +1098,13 @@ func _process_walk_movement(delta: float) -> void:
 
 	var fwd_in: float = 0.0
 	var side_in: float = 0.0
-	if Input.is_key_pressed(KEY_W):
+	if Input.is_physical_key_pressed(KEY_W):
 		fwd_in += 1.0
-	if Input.is_key_pressed(KEY_S):
+	if Input.is_physical_key_pressed(KEY_S):
 		fwd_in -= 1.0
-	if Input.is_key_pressed(KEY_D):
+	if Input.is_physical_key_pressed(KEY_D):
 		side_in += 1.0
-	if Input.is_key_pressed(KEY_A):
+	if Input.is_physical_key_pressed(KEY_A):
 		side_in -= 1.0
 
 	if absf(fwd_in) > 0.0 or absf(side_in) > 0.0:
@@ -1175,15 +1184,14 @@ func _process_spin_keys(delta: float) -> void:
 	if _hud.is_any_modal_open():
 		return
 	var s_in := Vector2.ZERO
-	# Arrow keys are completely decoupled from spin (Arrow Up [↑] is exclusively the CS:GO Smartphone!).
-	# Use I / J / K / L or drag the bottom-left SpinWidget to adjust spin!
-	if Input.is_key_pressed(KEY_I):
+	# Arrow keys are completely decoupled from spin. Use I / J / K / L or drag the bottom-left SpinWidget!
+	if Input.is_physical_key_pressed(KEY_I):
 		s_in.y += 1.0
-	if Input.is_key_pressed(KEY_K):
+	if Input.is_physical_key_pressed(KEY_K):
 		s_in.y -= 1.0
-	if Input.is_key_pressed(KEY_L):
+	if Input.is_physical_key_pressed(KEY_L):
 		s_in.x += 1.0
-	if Input.is_key_pressed(KEY_J):
+	if Input.is_physical_key_pressed(KEY_J):
 		s_in.x -= 1.0
 	if s_in.length_squared() > 0.0:
 		var nv := _english_xy + s_in.normalized() * delta * 1.15
@@ -1270,35 +1278,53 @@ func _step_ai(delta: float) -> void:
 			_p2_model.trigger_strike()
 			_execute_shot(_aim_dir, target_p, _english_xy)
 
+func _get_phys_key(ke: InputEventKey) -> int:
+	# Uses physical_keycode so ALL hotkeys ([M], [V], [X], [E], [F11], etc.) work identically in Russian AND English layouts!
+	return ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode
+
+func _toggle_fullscreen() -> void:
+	var mode := DisplayServer.window_get_mode()
+	var is_now_fs: bool = (mode != DisplayServer.WINDOW_MODE_FULLSCREEN and mode != DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if is_now_fs else DisplayServer.WINDOW_MODE_WINDOWED)
+	_hud.update_fullscreen_label(is_now_fs)
+
 func _input(event: InputEvent) -> void:
-	# Smartphone hotkey on completely free key [M] (Mobile) — zero conflict with spin/arrows!
 	if event is InputEventKey:
 		var ke := event as InputEventKey
-		if ke.pressed and not ke.echo and ke.keycode == KEY_M:
-			if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
-				if _charging_drag or _charging_space:
-					_cancel_charge()
-				_pee_mouse_held = false
-				_hud.toggle_phone()
-				_update_mouse_capture()
+		if ke.pressed and not ke.echo:
+			var code: int = _get_phys_key(ke)
+			# Fullscreen toggle on [F11] or [Alt + Enter] works EVERYWHERE (menu & in-game!)
+			if code == KEY_F11 or (ke.alt_pressed and (code == KEY_ENTER or code == KEY_KP_ENTER)):
+				_toggle_fullscreen()
 				get_viewport().set_input_as_handled()
 				return
+			# Smartphone hotkey on completely free physical key [M] (works in both RU 'Ь' & EN 'M'!)
+			if code == KEY_M:
+				if _phase != PoolConstants.GamePhase.MENU and not _hud.is_lan_lobby_open() and not _hud.is_pause_open() and not _hud.is_rules_open() and not _hud.is_upgrades_open():
+					if _charging_drag or _charging_space:
+						_cancel_charge()
+					_pee_mouse_held = false
+					_hud.toggle_phone()
+					_update_mouse_capture()
+					get_viewport().set_input_as_handled()
+					return
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke := event as InputEventKey
+		var code: int = _get_phys_key(ke)
 		if ke.pressed and not ke.echo:
-			if ke.keycode == KEY_H and not _hud.is_lan_lobby_open():
+			if code == KEY_H and not _hud.is_lan_lobby_open():
 				_hud.toggle_rules()
 				_update_mouse_capture()
 				return
-			if ke.keycode == KEY_U and _tiger_mode and not _hud.is_lan_lobby_open() and _phase != PoolConstants.GamePhase.MENU:
+			if code == KEY_U and _tiger_mode and not _hud.is_lan_lobby_open() and _phase != PoolConstants.GamePhase.MENU:
 				_refresh_upgrades_hud()
 				_hud.toggle_upgrades()
 				_update_mouse_capture()
 				return
 			if _hud.is_any_modal_open():
-				if ke.keycode == KEY_ESCAPE:
+				if code == KEY_ESCAPE:
 					if _hud.is_arcade_open():
 						_hud.show_arcade(false)
 					elif _hud.is_phone_open():
@@ -1314,12 +1340,12 @@ func _unhandled_input(event: InputEvent) -> void:
 						_hud.show_pause(false)
 					_update_mouse_capture()
 				return
-			if ke.keycode == KEY_TAB or ke.keycode == KEY_ALT:
+			if code == KEY_TAB or code == KEY_ALT:
 				if _camera_mode == PoolConstants.CameraMode.WALK_3D:
 					_cursor_unlocked_manually = not _cursor_unlocked_manually
 					_update_mouse_capture()
 				return
-			if ke.keycode == KEY_ESCAPE:
+			if code == KEY_ESCAPE:
 				if _charging_drag or _charging_space:
 					_cancel_charge()
 				elif _in_shot_stance:
@@ -1328,49 +1354,49 @@ func _unhandled_input(event: InputEvent) -> void:
 					_hud.show_pause(true)
 					_update_mouse_capture()
 				return
-			if ke.keycode == KEY_C:
+			if code == KEY_C:
 				_cycle_camera()
 				return
-			if ke.keycode == KEY_BACKSPACE and _phase == PoolConstants.GamePhase.AIMING:
+			if code == KEY_BACKSPACE and _phase == PoolConstants.GamePhase.AIMING:
 				_english_xy = Vector2.ZERO
 				_hud.reset_spin_widget()
 				return
-			if ke.keycode == KEY_R and _phase == PoolConstants.GamePhase.AIMING and _can_reposition_cue:
+			if code == KEY_R and _phase == PoolConstants.GamePhase.AIMING and _can_reposition_cue:
 				_in_shot_stance = false
 				_cancel_charge()
 				_rules.ball_in_hand = true
 				_enter_turn_phase()
 				return
-			if ke.keycode == KEY_F and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_F and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_trigger_player_brawl_swing()
 				return
-			if ke.keycode == KEY_G and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_G and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_throw_chalk_cube(true)
 				return
-			if ke.keycode == KEY_T and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_T and _brawl_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if _in_shot_stance:
 					_exit_shot_stance()
 				_handle_player_ball_grab_or_throw()
 				return
-			if ke.keycode == KEY_X and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_X and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if not _charging_drag and not _charging_space:
 					_trigger_chalk_cue()
 				return
-			if ke.keycode == KEY_V and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_V and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 				if not _charging_drag and not _charging_space:
 					_trigger_vape()
 					# In Tiger mode, blowing sweet vapor right next to the Tiger also makes him purr!
 					if _tiger_mode and _walk_pos.distance_to(_tiger.world_pos) <= 2.65:
 						_try_pet_tiger()
 				return
-			if ke.keycode == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
+			if code == KEY_B and _tiger_mode and _phase != PoolConstants.GamePhase.GAME_OVER:
 				_try_pet_tiger()
 				return
-			if ke.keycode == KEY_E and _camera_mode == PoolConstants.CameraMode.WALK_3D:
+			if code == KEY_E and _camera_mode == PoolConstants.CameraMode.WALK_3D:
 				# Near the 3D Arcade Slot Machine -> open Lucky 8 Slots in ANY phase!
 				if not _in_shot_stance and _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.85 and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 					_hud.show_arcade(true)
@@ -1383,17 +1409,17 @@ func _unhandled_input(event: InputEvent) -> void:
 						_enter_shot_stance()
 				return
 			# Keys 1..6 call pockets directly!
-			if _phase == PoolConstants.GamePhase.AIMING and ke.keycode >= KEY_1 and ke.keycode <= KEY_6:
-				_call_pocket(int(ke.keycode - KEY_1))
+			if _phase == PoolConstants.GamePhase.AIMING and code >= KEY_1 and code <= KEY_6:
+				_call_pocket(int(code - KEY_1))
 				return
 			# Key Q calls whichever pocket you're looking at in 3D!
-			if ke.keycode == KEY_Q and _phase == PoolConstants.GamePhase.AIMING and not _rules.is_break_shot:
+			if code == KEY_Q and _phase == PoolConstants.GamePhase.AIMING and not _rules.is_break_shot:
 				var gaze_pt := _raycast_table_plane(_get_aim_screen_pos())
 				var p_idx := _find_pocket_at_point(gaze_pt)
 				if p_idx != -1:
 					_call_pocket(p_idx)
 				return
-			if ke.keycode == KEY_SPACE:
+			if code == KEY_SPACE:
 				# Spacebar while standing/walking in 3D = JUMP!
 				if _camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _phase != PoolConstants.GamePhase.MENU and _phase != PoolConstants.GamePhase.GAME_OVER:
 					if _walk_y_offset <= 0.01:
@@ -1409,7 +1435,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_shot_power = 0.05
 				return
 		elif not ke.pressed:
-			if ke.keycode == KEY_SPACE and _charging_space and _phase == PoolConstants.GamePhase.AIMING:
+			if code == KEY_SPACE and _charging_space and _phase == PoolConstants.GamePhase.AIMING:
 				_charging_space = false
 				if _shot_power > 0.04:
 					_execute_shot(_aim_dir, _shot_power, _english_xy)
@@ -1459,7 +1485,7 @@ func _handle_walk_3d_input(event: InputEvent) -> void:
 		elif event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_LEFT:
-				if _walk_pos.x > PoolRoom3D.ROOM_HALF_X - 0.05:
+				if _walk_pos.x > 3.75:
 					# Inside WC Restroom: hold LMB to aim and control 3D pee stream with mouse!
 					_pee_mouse_held = mb.pressed
 					return
@@ -3033,6 +3059,10 @@ func _on_net_vape_effect(flavor_idx: int) -> void:
 	var opp_name := _get_p2_name() if _get_local_player_idx() == 0 else _get_p1_name()
 	_hud.show_toast("%s ЗАТЯНУЛСЯ ВЕЙПОМ!" % opp_name, "Вкус: %s" % str(flv["name"]), false, 1.8)
 
+func _on_net_pee_state(active: bool, pitch: float) -> void:
+	_remote_pee_active = active
+	_remote_pee_pitch = clampf(pitch, -1.2, 0.65)
+
 # ==============================================================================
 # CUE CHALKING ("НАТИРАНИЕ КИЯ МЕЛКОМ")
 # ==============================================================================
@@ -3240,21 +3270,22 @@ func _update_restroom_and_arcade(delta: float) -> void:
 		_hud.update_toilet_hud(false, 0.0, 100)
 		return
 
-	var in_wc: bool = (_camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _walk_pos.x > PoolRoom3D.ROOM_HALF_X - 0.05)
+	var in_wc: bool = (_camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _walk_pos.x > 3.75)
 	var near_arcade: bool = (_camera_mode == PoolConstants.CameraMode.WALK_3D and not _in_shot_stance and _walk_pos.distance_to(PoolRoom3D.ARCADE_POS) < 1.85)
 
+	var streaming_now: bool = false
 	if in_wc and not _hud.is_any_modal_open():
 		var acc_pct: int = 100 if _pee_total == 0 else int(round(100.0 * float(_pee_hits) / float(_pee_total)))
 		_hud.update_toilet_hud(true, _pee_relief, acc_pct)
-		_hud.set_action_prompt("WC • Зажми [ЛКМ] или [P], чтобы управлять струёй мышкой прямо в красную мишень!  •  [M] телефон")
+		_hud.set_action_prompt("WC • Зажми [ЛКМ] или [P], чтобы управлять жёлтой струёй мышкой в красную мишень!  •  [M] телефон")
 		_zone_prompt_active = true
 
-		var streaming: bool = _pee_mouse_held or Input.is_key_pressed(KEY_P)
-		if streaming:
+		streaming_now = _pee_mouse_held or Input.is_physical_key_pressed(KEY_P)
+		if streaming_now:
 			_pee_spawn_accum += delta
-			while _pee_spawn_accum >= 0.016:
-				_pee_spawn_accum -= 0.016
-				_spawn_pee_droplet()
+			while _pee_spawn_accum >= 0.015:
+				_pee_spawn_accum -= 0.015
+				_spawn_pee_droplet(false)
 		else:
 			_pee_spawn_accum = 0.0
 	else:
@@ -3270,46 +3301,68 @@ func _update_restroom_and_arcade(delta: float) -> void:
 			else:
 				_hud.set_action_prompt("")
 
+	# Sync pee stream over LAN so 2nd player sees your golden stream in the WC!
+	if _lan_mode and _net.is_in_match:
+		_net_pee_sync_accum += delta
+		if streaming_now != _last_sent_pee or (streaming_now and _net_pee_sync_accum >= 0.10):
+			_last_sent_pee = streaming_now
+			_net_pee_sync_accum = 0.0
+			_net.send_pee_state(streaming_now, _walk_pitch)
+		if _remote_pee_active:
+			_remote_pee_accum += delta
+			while _remote_pee_accum >= 0.020:
+				_remote_pee_accum -= 0.020
+				_spawn_pee_droplet(true)
+
 func _init_pee_assets() -> void:
 	if _pee_drop_mesh != null:
 		return
 	_pee_drop_mesh = SphereMesh.new()
-	_pee_drop_mesh.radius = 0.013
-	_pee_drop_mesh.height = 0.026
-	_pee_drop_mesh.radial_segments = 8
-	_pee_drop_mesh.rings = 6
+	_pee_drop_mesh.radius = 0.024
+	_pee_drop_mesh.height = 0.048
+	_pee_drop_mesh.radial_segments = 10
+	_pee_drop_mesh.rings = 8
 
+	# High-contrast vivid golden amber (unshaded so it pops unmistakably against white bathroom tiles!)
 	_pee_drop_mat = StandardMaterial3D.new()
-	_pee_drop_mat.albedo_color = Color(1.0, 0.88, 0.24, 0.86)
+	_pee_drop_mat.albedo_color = Color(1.0, 0.80, 0.04, 0.96)
 	_pee_drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_pee_drop_mat.roughness = 0.08
-	_pee_drop_mat.emission_enabled = true
-	_pee_drop_mat.emission = Color(0.95, 0.80, 0.18)
-	_pee_drop_mat.emission_energy_multiplier = 0.55
+	_pee_drop_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	_pee_splash_mat = StandardMaterial3D.new()
-	_pee_splash_mat.albedo_color = Color(1.0, 0.94, 0.52, 0.72)
+	_pee_splash_mat.albedo_color = Color(1.0, 0.88, 0.18, 0.88)
 	_pee_splash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_pee_splash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-func _spawn_pee_droplet() -> void:
+func _spawn_pee_droplet(from_opponent: bool = false) -> void:
 	_init_pee_assets()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _pee_drop_mesh
 	mi.material_override = _pee_drop_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	var fwd := -_camera.global_transform.basis.z.normalized()
-	var right := _camera.global_transform.basis.x.normalized()
-	var origin := _camera.global_position + Vector3(0.0, -0.44, 0.0) + fwd * 0.16
-	mi.position = origin
-	mi.scale = Vector3(0.85, 0.85, 1.85)
-	add_child(mi)
+	var fwd: Vector3
+	var right: Vector3
+	var origin: Vector3
+	if from_opponent:
+		var opp_m := _get_opponent_model()
+		var flat_fwd := opp_m.get_look_forward_3d()
+		right = opp_m.global_transform.basis.x.normalized()
+		fwd = (flat_fwd * cos(_remote_pee_pitch) + Vector3.UP * sin(_remote_pee_pitch)).normalized()
+		origin = opp_m.get_pelvis_world_pos() + flat_fwd * 0.08
+	else:
+		fwd = -_camera.global_transform.basis.z.normalized()
+		right = _camera.global_transform.basis.x.normalized()
+		origin = _camera.global_position + Vector3(0.0, -0.22, 0.0) + fwd * 0.28
 
-	# Stream speed responds gently to relief progress & natural micro-jitter!
-	var pressure: float = lerpf(3.25, 2.35, _pee_relief / 100.0)
-	var vel := fwd * pressure + Vector3(0.0, 0.48, 0.0) + right * randf_range(-0.07, 0.07) + Vector3(0.0, randf_range(-0.05, 0.05), 0.0)
-	_pee_drops.append({"node": mi, "vel": vel, "life": 1.15, "is_splash": false})
+	mi.position = origin
+	var pressure: float = 2.95 if from_opponent else lerpf(3.35, 2.55, _pee_relief / 100.0)
+	var vel := fwd * pressure + Vector3(0.0, 0.45, 0.0) + right * randf_range(-0.05, 0.05) + Vector3(0.0, randf_range(-0.04, 0.04), 0.0)
+	add_child(mi)
+	if vel.length() > 0.1:
+		mi.look_at(origin + vel, Vector3.UP)
+	mi.scale = Vector3(0.85, 0.85, 2.35)
+	_pee_drops.append({"node": mi, "vel": vel, "life": 1.15, "is_splash": from_opponent})
 
 func _spawn_pee_splash(pos: Vector3) -> void:
 	_init_pee_assets()
